@@ -9,6 +9,7 @@ export const DEFAULT_COMMENTS_FILE = 'comments.json';
 export const MAX_BODY_BYTES = 8192;
 export const MAX_PAGE_LEN = 2048;
 export const MAX_SELECTOR_LEN = 512;
+export const MAX_LABEL_LEN = 120;
 export const MAX_TEXT_LEN = 2000;
 export const MAX_COMMENTS = 1000;
 
@@ -41,6 +42,7 @@ const CLIENT_SCRIPT = `(() => {
     '.ls-error { color: #b91c1c; font-size: 12px; margin: 0; }',
     '.ls-list { display: flex; flex-direction: column; gap: 8px; }',
     '.ls-item { border: 1px solid #e5e7eb; border-radius: 6px; padding: 8px; background: #f9fafb; cursor: pointer; }',
+    '.ls-item.ls-active { border-color: #2563eb; background: #eff6ff; }',
     '.ls-item-text { margin: 4px 0; white-space: pre-wrap; word-break: break-word; }',
     '.ls-item-time { font-size: 11px; color: #6b7280; }',
     '.ls-empty { color: #6b7280; font-size: 12px; margin: 0; }',
@@ -81,7 +83,34 @@ const CLIENT_SCRIPT = `(() => {
   let commenting = false;
   let panelOpen = false;
   let selectedSelector = null;
+  let selectedLabel = null;
+  let highlightedCommentId = null;
   let comments = [];
+
+  function formatLocalTime(value) {
+    if (!value) return '';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return String(value);
+    return d.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  }
+
+  function extractLabel(el) {
+    if (!el || el.nodeType !== 1) return '';
+    const raw =
+      (typeof el.innerText === 'string' && el.innerText) ||
+      (typeof el.textContent === 'string' && el.textContent) ||
+      el.getAttribute('aria-label') ||
+      el.getAttribute('alt') ||
+      el.getAttribute('placeholder') ||
+      el.getAttribute('title') ||
+      el.tagName.toLowerCase();
+    return String(raw).replace(/\\s+/g, ' ').trim().slice(0, ${MAX_LABEL_LEN});
+  }
 
   function currentPage() {
     return location.pathname + location.search;
@@ -164,7 +193,8 @@ const CLIENT_SCRIPT = `(() => {
 
       const sel = document.createElement('div');
       sel.className = 'ls-selector';
-      sel.textContent = selectedSelector;
+      sel.textContent = selectedLabel || selectedSelector;
+      sel.title = selectedSelector;
       form.appendChild(sel);
 
       const textarea = document.createElement('textarea');
@@ -190,6 +220,7 @@ const CLIENT_SCRIPT = `(() => {
       cancelBtn.textContent = 'Cancel';
       cancelBtn.addEventListener('click', () => {
         selectedSelector = null;
+        selectedLabel = null;
         highlight.style.display = 'none';
         renderPanel();
       });
@@ -215,6 +246,7 @@ const CLIENT_SCRIPT = `(() => {
             body: JSON.stringify({
               page: currentPage(),
               selector: selectedSelector,
+              label: selectedLabel || undefined,
               text,
             }),
           });
@@ -226,6 +258,7 @@ const CLIENT_SCRIPT = `(() => {
           comments.push(data);
           updateCount();
           selectedSelector = null;
+          selectedLabel = null;
           highlight.style.display = 'none';
           renderPanel();
         } catch {
@@ -250,11 +283,12 @@ const CLIENT_SCRIPT = `(() => {
     } else {
       for (const item of comments) {
         const card = document.createElement('div');
-        card.className = 'ls-item';
+        card.className = item.id === highlightedCommentId ? 'ls-item ls-active' : 'ls-item';
 
         const sel = document.createElement('div');
         sel.className = 'ls-selector';
-        sel.textContent = item.selector;
+        sel.textContent = item.label || item.selector;
+        sel.title = item.selector;
 
         const text = document.createElement('div');
         text.className = 'ls-item-text';
@@ -262,12 +296,14 @@ const CLIENT_SCRIPT = `(() => {
 
         const time = document.createElement('div');
         time.className = 'ls-item-time';
-        time.textContent = item.time;
+        time.textContent = formatLocalTime(item.time);
+        time.title = item.time || '';
 
         card.appendChild(sel);
         card.appendChild(text);
         card.appendChild(time);
         card.addEventListener('click', () => {
+          highlightedCommentId = item.id;
           try {
             const target = document.querySelector(item.selector);
             if (target) {
@@ -275,12 +311,40 @@ const CLIENT_SCRIPT = `(() => {
               showHighlight(target);
             }
           } catch {}
+          renderPanel();
         });
         list.appendChild(card);
       }
     }
 
     panel.appendChild(list);
+  }
+
+  function applyHashHighlight(retriesLeft = 2) {
+    const match = location.hash.match(/^#__ls_highlight=([^&]+)$/);
+    if (!match) return;
+    let id;
+    try {
+      id = decodeURIComponent(match[1]);
+    } catch {
+      return;
+    }
+    const item = comments.find((c) => c.id === id);
+    if (!item) return;
+    highlightedCommentId = item.id;
+    panelOpen = true;
+    renderPanel();
+    try {
+      const target = document.querySelector(item.selector);
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        showHighlight(target);
+        return;
+      }
+    } catch {}
+    if (retriesLeft > 0) {
+      setTimeout(() => applyHashHighlight(retriesLeft - 1), 300);
+    }
   }
 
   async function loadComments() {
@@ -291,6 +355,7 @@ const CLIENT_SCRIPT = `(() => {
       if (Array.isArray(data)) {
         comments = data;
         updateCount();
+        applyHashHighlight();
         if (panelOpen) renderPanel();
       }
     } catch {}
@@ -309,7 +374,10 @@ const CLIENT_SCRIPT = `(() => {
 
   listBtn.addEventListener('click', () => {
     panelOpen = !panelOpen;
-    if (!panelOpen) selectedSelector = null;
+    if (!panelOpen) {
+      selectedSelector = null;
+      selectedLabel = null;
+    }
     renderPanel();
   });
 
@@ -339,6 +407,7 @@ const CLIENT_SCRIPT = `(() => {
     ev.preventDefault();
     ev.stopPropagation();
     selectedSelector = buildSelector(ev.target);
+    selectedLabel = extractLabel(ev.target);
     showHighlight(ev.target);
     setCommentMode(false);
     panelOpen = true;
@@ -385,7 +454,7 @@ export function validateComment(input) {
     return { error: 'Comment payload must be a JSON object' };
   }
 
-  const { page, selector, text } = input;
+  const { page, selector, text, label } = input;
   if (typeof page !== 'string' || typeof selector !== 'string' || typeof text !== 'string') {
     return { error: 'Fields "page", "selector", and "text" must be strings' };
   }
@@ -393,6 +462,17 @@ export function validateComment(input) {
   const cleanPage = page.trim();
   const cleanSelector = selector.trim();
   const cleanText = text.trim();
+  let cleanLabel = null;
+  if (label !== undefined && label !== null) {
+    if (typeof label !== 'string') {
+      return { error: 'Field "label" must be a string' };
+    }
+    const normalized = label.replace(/\s+/g, ' ').trim();
+    if (normalized.length > MAX_LABEL_LEN) {
+      return { error: `Field "label" must be at most ${MAX_LABEL_LEN} characters` };
+    }
+    cleanLabel = normalized || null;
+  }
 
   if (!cleanPage || cleanPage.length > MAX_PAGE_LEN) {
     return { error: `Field "page" must be 1-${MAX_PAGE_LEN} characters` };
@@ -413,6 +493,7 @@ export function validateComment(input) {
     value: {
       page: cleanPage,
       selector: cleanSelector,
+      label: cleanLabel,
       text: cleanText,
     },
   };
@@ -511,6 +592,7 @@ export function createCommentsStore(
       id: crypto.randomUUID(),
       page: validated.value.page,
       selector: validated.value.selector,
+      label: validated.value.label,
       text: validated.value.text,
       time: now(),
       resolved: false,

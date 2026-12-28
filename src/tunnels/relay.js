@@ -66,6 +66,7 @@ export function startRelayTunnel(
   {
     relayUrl,
     token,
+    project,
     expiresAt,
     reconnect = true,
     reconnectBaseMs = 500,
@@ -335,6 +336,9 @@ export function startRelayTunnel(
           ws = activeWs;
 
           const registerMsg = { type: 'register', expiresAt };
+          if (typeof project === 'string' && project.trim()) {
+            registerMsg.project = project.trim().slice(0, 64);
+          }
           if (shareId && reconnectToken) {
             registerMsg.shareId = shareId;
             registerMsg.reconnectToken = reconnectToken;

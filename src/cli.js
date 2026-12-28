@@ -16,6 +16,11 @@ export function parsePort(arg) {
   return port;
 }
 
+export function defaultProjectName(cwd = process.cwd()) {
+  const base = path.basename(cwd || '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  return (base || 'default').slice(0, 64);
+}
+
 export function parseArgs(argv) {
   if (argv[0] === 'login') {
     let relayUrl;
@@ -37,6 +42,7 @@ export function parseArgs(argv) {
   let port = null;
   let expires = '2h';
   let password;
+  let project;
   let relayUrl;
   let relayToken;
 
@@ -52,6 +58,11 @@ export function parseArgs(argv) {
       password = argv[++i];
     } else if (arg.startsWith('--password=')) {
       password = arg.slice('--password='.length);
+    } else if (arg === '--project') {
+      if (i + 1 >= argv.length) return { error: 'Missing value for --project' };
+      project = argv[++i];
+    } else if (arg.startsWith('--project=')) {
+      project = arg.slice('--project='.length);
     } else if (arg === '--relay') {
       if (i + 1 >= argv.length) return { error: 'Missing value for --relay' };
       relayUrl = argv[++i];
@@ -72,14 +83,24 @@ export function parseArgs(argv) {
     }
   }
 
+  if (project !== undefined) {
+    const trimmed = project.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+    if (!trimmed || trimmed.length > 64) {
+      return { error: 'Project name must be 1-64 characters' };
+    }
+    project = trimmed;
+  }
+
   if (port === null) {
     return {
       error:
-        'Usage: share <port> [--expires <duration>] [--password <password>] [--relay <url>] [--relay-token <token>]',
+        'Usage: share <port> [--project <name>] [--expires <duration>] [--password <password>] [--relay <url>] [--relay-token <token>]',
     };
   }
 
-  return { port, expires, password, relayUrl, relayToken };
+  return project !== undefined
+    ? { port, expires, password, project, relayUrl, relayToken }
+    : { port, expires, password, relayUrl, relayToken };
 }
 
 function closeServer(server) {
@@ -105,6 +126,7 @@ export async function startShare(
     startTunnel = defaultStartTunnel,
     tunnelOptions = {},
     password,
+    project = defaultProjectName(),
     expires = '2h',
     authOptions = {},
     commentsFile = DEFAULT_COMMENTS_FILE,
@@ -143,6 +165,7 @@ export async function startShare(
         provider: 'relay',
         relayUrl,
         token: resolvedToken,
+        project,
         expiresAt: auth.expiresAt,
         ...tunnelOptions,
       }
@@ -175,6 +198,7 @@ export async function startShare(
     proxyUrl,
     dashboardUrl,
     tunnelUrl: tunnel.url,
+    project,
     password: auth.password,
     expiresAt: auth.expiresAt,
     server,
@@ -226,6 +250,7 @@ async function main() {
     session = await startShare(parsed.port, {
       expires: parsed.expires,
       password: parsed.password,
+      project: parsed.project,
       relayUrl: parsed.relayUrl,
       relayToken: parsed.relayToken,
       onTunnelExit: (code, signal) => {
@@ -235,8 +260,9 @@ async function main() {
       },
     });
     console.log(session.tunnelUrl);
+    console.log(`Project: ${session.project}`);
     console.log(`Password: ${session.password}`);
-    console.log(`Expires: ${new Date(session.expiresAt).toISOString()}`);
+    console.log(`Expires: ${new Date(session.expiresAt).toLocaleString()}`);
     console.log(`Dashboard: ${session.dashboardUrl}`);
   } catch (err) {
     console.error(err.message);

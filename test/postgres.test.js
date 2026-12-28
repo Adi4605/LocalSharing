@@ -64,7 +64,7 @@ function createFakePgDb() {
         state.migrations.set(params[0], new Date());
         return { rows: [] };
       }
-      if (text.includes('CREATE TABLE') || text.includes('CREATE INDEX')) {
+      if (text.includes('CREATE TABLE') || text.includes('CREATE INDEX') || text.includes('ALTER TABLE')) {
         if (state.failNextMigration) {
           state.failNextMigration = false;
           throw new Error('migration failed');
@@ -86,11 +86,12 @@ function createFakePgDb() {
       }
 
       if (text.startsWith('INSERT INTO shares')) {
-        const [id, userId, slug, passwordHash, expiresAt] = params;
+        const [id, userId, slug, project, passwordHash, expiresAt] = params;
         const row = {
           id,
           user_id: userId,
           slug,
+          project,
           password_hash: passwordHash,
           status: 'active',
           expires_at: new Date(expiresAt),
@@ -101,7 +102,7 @@ function createFakePgDb() {
         return { rows: [{ ...row }] };
       }
 
-      if (text.startsWith('SELECT id, user_id, slug, status')) {
+      if (text.startsWith('SELECT id, user_id, slug, project, status')) {
         const [userId] = params;
         const rows = [...state.shares.values()]
           .filter((s) => s.user_id === userId)
@@ -125,12 +126,13 @@ function createFakePgDb() {
       }
 
       if (text.startsWith('INSERT INTO comments')) {
-        const [id, shareId, page, selector, body] = params;
+        const [id, shareId, page, selector, label, body] = params;
         const row = {
           id,
           share_id: shareId,
           page,
           selector,
+          label,
           body,
           resolved: false,
           created_at: new Date(),
@@ -235,7 +237,7 @@ describe('Postgres migrations and tenant-isolated comments', () => {
 
     const db = createFakePgDb();
     const first = await runMigrations(db);
-    assert.deepEqual(first.applied, ['001_initial.sql']);
+    assert.deepEqual(first.applied, ['001_initial.sql', '002_projects_and_labels.sql']);
 
     const second = await runMigrations(db);
     assert.deepEqual(second.applied, []);

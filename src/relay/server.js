@@ -474,9 +474,15 @@ export function createRelayServer({
 
         const effectivePort = publicPort ?? server.address()?.port;
         const url = formatShareUrl(scheme, slug, baseDomain, effectivePort);
+        const cleanProject =
+          typeof msg.project === 'string' && msg.project.trim()
+            ? msg.project.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 64)
+            : slug;
+
         share = {
           shareId,
           slug,
+          project: cleanProject || slug,
           url,
           userId,
           tokenId,

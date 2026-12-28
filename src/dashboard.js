@@ -53,6 +53,18 @@ const DASHBOARD_JS = `(() => {
   let comments = [];
   let filter = 'all';
 
+  function formatLocalTime(value) {
+    if (!value) return '';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return String(value);
+    return d.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  }
+
   function showError(msg) {
     if (!msg) {
       errorEl.hidden = true;
@@ -126,10 +138,12 @@ const DASHBOARD_JS = `(() => {
 
       const selector = document.createElement('span');
       selector.className = 'code';
-      selector.textContent = item.selector;
+      selector.textContent = item.label || item.selector;
+      selector.title = item.selector || '';
 
       const time = document.createElement('span');
-      time.textContent = item.time;
+      time.textContent = formatLocalTime(item.time);
+      time.title = item.time || '';
 
       meta.appendChild(badge);
       meta.appendChild(page);

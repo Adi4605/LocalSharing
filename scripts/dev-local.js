@@ -28,6 +28,15 @@ const DATABASE_URL =
   process.env.DATABASE_URL || 'postgres://localsharing:localdev@127.0.0.1:5439/localsharing';
 const DEV_PASSWORD = process.env.DEV_SHARE_PASSWORD || 'local-demo-pass';
 
+function parseProjectArg(argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--project' && argv[i + 1]) return argv[i + 1].trim().slice(0, 64);
+    if (argv[i].startsWith('--project=')) return argv[i].slice('--project='.length).trim().slice(0, 64);
+  }
+  return path.basename(process.cwd()) || 'default';
+}
+const PROJECT_NAME = process.env.PROJECT_NAME || parseProjectArg(process.argv.slice(2));
+
 const APP_ORIGIN = `http://app.${BASE_DOMAIN}:${DASHBOARD_PORT}`;
 const RELAY_BASE_URL = `http://relay.${BASE_DOMAIN}:${RELAY_PORT}`;
 
@@ -148,6 +157,7 @@ function createPgWidgetAdapter(pgStore, getShareId) {
               shareId: getShareId(),
               page: payload?.page,
               selector: payload?.selector,
+              label: payload?.label,
               text: payload?.text,
             });
             res.writeHead(result.status, {
@@ -266,6 +276,7 @@ async function main() {
     provider: 'relay',
     relayUrl: `ws://127.0.0.1:${RELAY_PORT}`,
     token: devToken.token,
+    project: PROJECT_NAME,
     expiresAt: auth.expiresAt,
     reconnect: false,
   });
@@ -275,12 +286,14 @@ async function main() {
     id: tunnel.shareId,
     userId: devUser.id,
     slug: tunnel.slug,
+    project: PROJECT_NAME,
     expiresAt: new Date(auth.expiresAt),
   });
 
   console.log(`SAMPLE_APP=http://127.0.0.1:${SAMPLE_PORT}`);
   console.log(`RELAY_HEALTH=http://127.0.0.1:${RELAY_PORT}/healthz`);
   console.log(`RELAY_BASE=${RELAY_BASE_URL}`);
+  console.log(`PROJECT=${PROJECT_NAME}`);
   console.log(`SHARE_URL=${tunnel.url}`);
   console.log(`SHARE_PASSWORD=${DEV_PASSWORD}`);
   console.log(`DASHBOARD_URL=${APP_ORIGIN}`);

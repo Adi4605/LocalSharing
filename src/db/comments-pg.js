@@ -7,6 +7,7 @@ function mapCommentRow(row) {
     shareId: row.share_id,
     page: row.page,
     selector: row.selector,
+    label: row.label ?? null,
     text: row.body,
     resolved: Boolean(row.resolved),
     time: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
@@ -24,6 +25,7 @@ function mapShareRow(row) {
     id: row.id,
     userId: row.user_id,
     slug: row.slug,
+    project: row.project || row.slug,
     status: row.status,
     expiresAt:
       row.expires_at instanceof Date ? row.expires_at.toISOString() : String(row.expires_at),
@@ -60,14 +62,24 @@ export function createPgCommentsStore(db, { maxComments = MAX_COMMENTS } = {}) {
     id = crypto.randomUUID(),
     userId,
     slug,
+    project,
     passwordHash = null,
     expiresAt,
   }) {
+    const cleanProject =
+      typeof project === 'string' && project.trim() ? project.trim().slice(0, 64) : slug;
     const res = await db.query(
-      `INSERT INTO shares (id, user_id, slug, password_hash, expires_at)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, user_id, slug, status, expires_at, revoked_at, created_at`,
-      [id, userId, slug, passwordHash, expiresAt instanceof Date ? expiresAt.toISOString() : expiresAt]
+      `INSERT INTO shares (id, user_id, slug, project, password_hash, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, user_id, slug, project, status, expires_at, revoked_at, created_at`,
+      [
+        id,
+        userId,
+        slug,
+        cleanProject,
+        passwordHash,
+        expiresAt instanceof Date ? expiresAt.toISOString() : expiresAt,
+      ]
     );
     return mapShareRow(res.rows[0]);
   }
@@ -75,7 +87,7 @@ export function createPgCommentsStore(db, { maxComments = MAX_COMMENTS } = {}) {
   async function listSharesForUser(userId) {
     if (!userId) return [];
     const res = await db.query(
-      `SELECT id, user_id, slug, status, expires_at, revoked_at, created_at
+      `SELECT id, user_id, slug, project, status, expires_at, revoked_at, created_at
        FROM shares
        WHERE user_id = $1
        ORDER BY created_at DESC`,
@@ -90,17 +102,17 @@ export function createPgCommentsStore(db, { maxComments = MAX_COMMENTS } = {}) {
       `UPDATE shares
        SET status = 'revoked', revoked_at = now()
        WHERE id = $1 AND user_id = $2
-       RETURNING id, user_id, slug, status, expires_at, revoked_at, created_at`,
+       RETURNING id, user_id, slug, project, status, expires_at, revoked_at, created_at`,
       [shareId, userId]
     );
     return res.rows.length > 0 ? mapShareRow(res.rows[0]) : null;
   }
 
-  async function addComment({ shareId, page, selector, text }) {
+  async function addComment({ shareId, page, selector, label, text }) {
     if (!shareId || typeof shareId !== 'string') {
       return { status: 400, body: { error: 'Valid shareId is required' } };
     }
-    const validated = validateComment({ page, selector, text });
+    const validated = validateComment({ page, selector, label, text });
     if (validated.error) {
       return { status: 400, body: { error: validated.error } };
     }
@@ -116,10 +128,17 @@ export function createPgCommentsStore(db, { maxComments = MAX_COMMENTS } = {}) {
 
     const id = crypto.randomUUID();
     const res = await db.query(
-      `INSERT INTO comments (id, share_id, page, selector, body)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, share_id, page, selector, body, resolved, created_at, resolved_at`,
-      [id, shareId, validated.value.page, validated.value.selector, validated.value.text]
+      `INSERT INTO comments (id, share_id, page, selector, label, body)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, share_id, page, selector, label, body, resolved, created_at, resolved_at`,
+      [
+        id,
+        shareId,
+        validated.value.page,
+        validated.value.selector,
+        validated.value.label,
+        validated.value.text,
+      ]
     );
     return { status: 201, body: mapCommentRow(res.rows[0]) };
   }
@@ -128,7 +147,7 @@ export function createPgCommentsStore(db, { maxComments = MAX_COMMENTS } = {}) {
     if (!shareId) return [];
     if (typeof pageFilter === 'string' && pageFilter.length > 0) {
       const res = await db.query(
-        `SELECT id, share_id, page, selector, body, resolved, created_at, resolved_at
+        `SELECT id, share_id, page, selector, label, body, resolved, created_at, resolved_at
          FROM comments
          WHERE share_id = $1 AND page = $2
          ORDER BY created_at ASC`,
@@ -137,7 +156,7 @@ export function createPgCommentsStore(db, { maxComments = MAX_COMMENTS } = {}) {
       return res.rows.map(mapCommentRow);
     }
     const res = await db.query(
-      `SELECT id, share_id, page, selector, body, resolved, created_at, resolved_at
+      `SELECT id, share_id, page, selector, label, body, resolved, created_at, resolved_at
        FROM comments
        WHERE share_id = $1
        ORDER BY created_at ASC`,
@@ -161,7 +180,7 @@ export function createPgCommentsStore(db, { maxComments = MAX_COMMENTS } = {}) {
     }
 
     const res = await db.query(
-      `SELECT c.id, c.share_id, c.page, c.selector, c.body, c.resolved, c.created_at, c.resolved_at
+      `SELECT c.id, c.share_id, c.page, c.selector, c.label, c.body, c.resolved, c.created_at, c.resolved_at
        FROM comments c
        INNER JOIN shares s ON s.id = c.share_id
        WHERE ${clauses.join(' AND ')}
@@ -174,7 +193,7 @@ export function createPgCommentsStore(db, { maxComments = MAX_COMMENTS } = {}) {
   async function getCommentForUser(userId, commentId) {
     if (!userId || !commentId) return null;
     const res = await db.query(
-      `SELECT c.id, c.share_id, c.page, c.selector, c.body, c.resolved, c.created_at, c.resolved_at
+      `SELECT c.id, c.share_id, c.page, c.selector, c.label, c.body, c.resolved, c.created_at, c.resolved_at
        FROM comments c
        INNER JOIN shares s ON s.id = c.share_id
        WHERE c.id = $1 AND s.user_id = $2`,
@@ -196,7 +215,7 @@ export function createPgCommentsStore(db, { maxComments = MAX_COMMENTS } = {}) {
        WHERE c.id = $1
          AND c.share_id = s.id
          AND s.user_id = $2
-       RETURNING c.id, c.share_id, c.page, c.selector, c.body, c.resolved, c.created_at, c.resolved_at`,
+       RETURNING c.id, c.share_id, c.page, c.selector, c.label, c.body, c.resolved, c.created_at, c.resolved_at`,
       [commentId, userId, next]
     );
     if (res.rows.length === 0) {

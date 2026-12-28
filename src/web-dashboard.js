@@ -89,6 +89,32 @@ const DASHBOARD_JS = `(() => {
     return el;
   }
 
+  function formatLocalTime(value) {
+    if (!value) return '';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return String(value);
+    return d.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  }
+
+  function buildCommentHighlightUrl(share, comment) {
+    if (!share || !share.url || share.status === 'revoked') return null;
+    if (!comment || typeof comment.page !== 'string') return null;
+    if (!comment.page.startsWith('/') || comment.page.startsWith('//')) return null;
+    try {
+      const target = new URL(comment.page, share.url);
+      if (target.origin !== new URL(share.url).origin) return null;
+      target.hash = '__ls_highlight=' + encodeURIComponent(comment.id);
+      return target.toString();
+    } catch {
+      return null;
+    }
+  }
+
   async function api(url, { method = 'GET', body } = {}) {
     const headers = {};
     if (body !== undefined) headers['content-type'] = 'application/json';
@@ -234,8 +260,11 @@ const DASHBOARD_JS = `(() => {
         const statusLabel = share.status === 'revoked' ? 'Revoked' : (share.live ? 'Live' : 'Offline');
         const badgeCls = share.status === 'revoked' ? 'badge revoked' : (share.live ? 'badge live' : 'badge');
         meta.appendChild(h('span', badgeCls, statusLabel));
+        meta.appendChild(h('span', 'code', share.project || share.slug));
         meta.appendChild(h('span', 'code', share.slug));
-        meta.appendChild(h('span', '', 'Expires: ' + share.expiresAt));
+        const expEl = h('span', '', 'Expires: ' + formatLocalTime(share.expiresAt));
+        expEl.title = share.expiresAt || '';
+        meta.appendChild(expEl);
         card.appendChild(meta);
 
         const actions = h('div', 'row');
@@ -293,18 +322,31 @@ const DASHBOARD_JS = `(() => {
       root.appendChild(h('div', 'empty', 'No comments matching filter.'));
     } else {
       const stack = h('div', 'stack');
+      const shareById = new Map(state.shares.map((s) => [s.id, s]));
       for (const c of visibleComments) {
         const card = h('article', c.resolved ? 'card muted' : 'card');
         const meta = h('div', 'meta');
         meta.appendChild(h('span', c.resolved ? 'badge live' : 'badge open', c.resolved ? 'Resolved' : 'Open'));
         meta.appendChild(h('span', 'code', shareToProject.get(c.shareId) || c.shareId));
         meta.appendChild(h('span', 'code', c.page));
-        meta.appendChild(h('span', 'code', c.selector));
-        meta.appendChild(h('span', '', c.time));
+        const elemEl = h('span', 'code', c.label || c.selector);
+        elemEl.title = c.selector || '';
+        meta.appendChild(elemEl);
+        const timeEl = h('span', '', formatLocalTime(c.time));
+        timeEl.title = c.time || '';
+        meta.appendChild(timeEl);
         card.appendChild(meta);
         card.appendChild(h('p', 'text', c.text));
 
         const actions = h('div', 'row');
+        const jumpUrl = buildCommentHighlightUrl(shareById.get(c.shareId), c);
+        if (jumpUrl) {
+          const openBtn = h('a', 'btn', 'Open & highlight');
+          openBtn.href = jumpUrl;
+          openBtn.target = '_blank';
+          openBtn.rel = 'noopener noreferrer';
+          actions.appendChild(openBtn);
+        }
         const resolveBtn = h('button', '', c.resolved ? 'Reopen' : 'Resolve');
         resolveBtn.type = 'button';
         resolveBtn.addEventListener('click', async () => {
