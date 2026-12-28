@@ -607,5 +607,6 @@ export function createRelayServer({
     revokeShare,
     revokeSharesByToken,
     getActiveShareCount: () => sharesBySlug.size,
+    getLiveShareSlugs: () => new Set(sharesBySlug.keys()),
   };
 }
