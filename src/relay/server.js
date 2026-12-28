@@ -18,6 +18,7 @@ import {
   generateSlug,
   splitBuffer,
 } from './protocol.js';
+import { checkShareLimit } from '../billing/plans.js';
 import { REPORT_PATH } from './abuse.js';
 import { acceptWebSocket } from './ws.js';
 
@@ -72,6 +73,8 @@ export function createRelayServer({
   oauth,
   hostApi,
   abuse,
+  billingStore,
+  billing,
   healthCheck,
   requireAuth = true,
   maxFrameBytes = MAX_FRAME_PAYLOAD,
@@ -340,7 +343,7 @@ export function createRelayServer({
     }, 10_000);
     regTimer.unref?.();
 
-    ws.on('text', (text) => {
+    ws.on('text', async (text) => {
       let msg;
       try {
         msg = JSON.parse(text);
@@ -382,6 +385,29 @@ export function createRelayServer({
           slug = existing.slug;
           reconnectToken = msg.reconnectToken;
         } else {
+          if (billingStore && userId) {
+            const planRecord = await billingStore.getUserPlan(userId);
+            let activeShareCount = 0;
+            for (const s of sharesBySlug.values()) {
+              if (s.userId === userId) activeShareCount += 1;
+            }
+            const limitCheck = checkShareLimit({
+              plan: planRecord.plan,
+              activeShareCount,
+              requestedExpiresAt: msg.expiresAt,
+            });
+            if (!limitCheck.allowed) {
+              ws.sendText(
+                JSON.stringify({
+                  type: 'error',
+                  code: limitCheck.code,
+                  error: limitCheck.error,
+                })
+              );
+              ws.close(1008, limitCheck.error);
+              return;
+            }
+          }
           shareId = crypto.randomUUID();
           slug = allocateSlug();
           reconnectToken = crypto.randomBytes(24).toString('hex');
@@ -494,6 +520,10 @@ export function createRelayServer({
     }
 
     if (oauth && oauth.handleRequest(req, res)) {
+      return;
+    }
+
+    if (billing && billing.handleRequest(req, res)) {
       return;
     }
 
