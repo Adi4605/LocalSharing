@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createAuth } from './auth.js';
+import { DEFAULT_COMMENTS_FILE, createCommentsStore } from './comments.js';
 import { createProxyServer } from './proxy.js';
 import { startTunnel as defaultStartTunnel } from './tunnel.js';
 
@@ -61,11 +62,14 @@ export async function startShare(
     password,
     expires = '2h',
     authOptions = {},
+    commentsFile = DEFAULT_COMMENTS_FILE,
+    commentsOptions = {},
     onTunnelExit,
   } = {}
 ) {
   const auth = createAuth({ password, expires, ...authOptions });
-  const server = createProxyServer(targetPort, { auth });
+  const comments = createCommentsStore(commentsFile, commentsOptions);
+  const server = createProxyServer(targetPort, { auth, comments });
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);

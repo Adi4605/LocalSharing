@@ -2,5 +2,7 @@ node_modules/
 .env
 .env.*
 *.log
+comments.json
+comments.json.tmp
 .DS_Store
 Thumbs.db

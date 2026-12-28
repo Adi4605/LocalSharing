@@ -98,20 +98,33 @@ function loginPageHtml(errorMessage = '') {
 function readBody(req, limitBytes) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let settled = false;
     const chunks = [];
     req.on('data', (chunk) => {
+      if (settled) return;
       size += chunk.length;
       if (size > limitBytes) {
+        settled = true;
         const err = new Error('Request body too large');
         err.statusCode = 413;
+        req.pause();
         reject(err);
-        req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
+    req.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks).toString('utf8'));
+      }
+    });
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
   });
 }
 
@@ -247,8 +260,9 @@ export function createAuth({
     try {
       rawBody = await readBody(req, MAX_LOGIN_BODY_BYTES);
     } catch (err) {
-      res.writeHead(err.statusCode || 400, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end(err.statusCode === 413 ? 'Payload Too Large' : 'Bad Request');
+      const status = err.statusCode || 400;
+      res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', connection: 'close' });
+      res.end(status === 413 ? 'Payload Too Large' : 'Bad Request', () => req.destroy());
       return;
     }
 
