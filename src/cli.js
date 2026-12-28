@@ -3,7 +3,9 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createAuth } from './auth.js';
 import { DEFAULT_COMMENTS_FILE, createCommentsStore } from './comments.js';
+import { loadCredentials } from './credentials.js';
 import { createDashboardServer } from './dashboard.js';
+import { runLogin } from './login.js';
 import { createProxyServer } from './proxy.js';
 import { startTunnel as defaultStartTunnel } from './tunnel.js';
 
@@ -15,6 +17,23 @@ export function parsePort(arg) {
 }
 
 export function parseArgs(argv) {
+  if (argv[0] === 'login') {
+    let relayUrl;
+    for (let i = 1; i < argv.length; i += 1) {
+      const arg = argv[i];
+      if (arg === '--relay') {
+        if (i + 1 >= argv.length) return { error: 'Missing value for --relay' };
+        relayUrl = argv[++i];
+      } else if (arg.startsWith('--relay=')) {
+        relayUrl = arg.slice('--relay='.length);
+      } else {
+        return { error: `Unknown option: ${arg}` };
+      }
+    }
+    if (!relayUrl) return { error: 'Usage: share login --relay <url>' };
+    return { command: 'login', relayUrl };
+  }
+
   let port = null;
   let expires = '2h';
   let password;
@@ -113,11 +132,17 @@ export async function startShare(
   const dashboardUrl = `http://127.0.0.1:${dashboardPort}`;
   let tunnel;
 
+  let resolvedToken = relayToken;
+  if (relayUrl && !resolvedToken) {
+    const saved = loadCredentials();
+    if (saved) resolvedToken = saved.token;
+  }
+
   const resolvedTunnelOptions = relayUrl
     ? {
         provider: 'relay',
         relayUrl,
-        token: relayToken,
+        token: resolvedToken,
         expiresAt: auth.expiresAt,
         ...tunnelOptions,
       }
@@ -163,6 +188,20 @@ async function main() {
   if (parsed.error) {
     console.error(parsed.error);
     process.exit(1);
+  }
+
+  if (parsed.command === 'login') {
+    try {
+      const result = await runLogin({
+        relayUrl: parsed.relayUrl,
+        onAuthUrl: (url) => console.log(`Open to log in: ${url}`),
+      });
+      console.log(`Logged in as ${result.login}`);
+      return;
+    } catch (err) {
+      console.error(err.message);
+      process.exit(1);
+    }
   }
 
   let session;

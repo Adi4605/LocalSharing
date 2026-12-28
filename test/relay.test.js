@@ -340,6 +340,7 @@ describe('custom WebSocket relay', () => {
     const relay = createRelayServer({
       baseDomain: 'share.local',
       scheme: 'http',
+      authToken: 'test-token',
       maxFrameBytes: 4096,
       maxStreamsPerShare: 1,
       pingIntervalMs: 0,
@@ -350,6 +351,7 @@ describe('custom WebSocket relay', () => {
     const tunnel = await startTunnel(`http://127.0.0.1:${upstreamPort}`, {
       provider: 'relay',
       relayUrl: `ws://127.0.0.1:${relayPort}`,
+      token: 'test-token',
       reconnect: false,
     });
     const host = new URL(tunnel.url).host;
@@ -373,6 +375,7 @@ describe('custom WebSocket relay', () => {
 
     // Oversized frame closes tunnel with 1009.
     const rawWs = await connectWebSocket(`ws://127.0.0.1:${relayPort}/_tunnel`, {
+      headers: { Authorization: 'Bearer test-token' },
       maxFrameBytes: 100_000,
     });
     const registered = await new Promise((resolve) => {
@@ -391,6 +394,7 @@ describe('custom WebSocket relay', () => {
     const tunnel2 = await startTunnel(`http://127.0.0.1:${upstreamPort}`, {
       provider: 'relay',
       relayUrl: `ws://127.0.0.1:${relayPort}`,
+      token: 'test-token',
       reconnect: false,
     });
     const host2 = new URL(tunnel2.url).host;

@@ -67,6 +67,9 @@ export function createRelayServer({
   scheme = 'http',
   tunnelPath = DEFAULT_TUNNEL_PATH,
   authToken,
+  authStore,
+  oauth,
+  requireAuth = true,
   maxFrameBytes = MAX_FRAME_PAYLOAD,
   maxStreamsPerShare = MAX_STREAMS_PER_SHARE,
   idleStreamTimeoutMs = 60_000,
@@ -146,6 +149,16 @@ export function createRelayServer({
     }
     teardownShare(share);
     return true;
+  }
+
+  function revokeSharesByToken(tokenId, reason = 'token_revoked') {
+    let count = 0;
+    for (const share of [...sharesById.values()]) {
+      if (share.tokenId === tokenId) {
+        if (revokeShare(share.shareId, reason)) count += 1;
+      }
+    }
+    return count;
   }
 
   function allocateSlug() {
@@ -259,15 +272,34 @@ export function createRelayServer({
     }
   }
 
-  function handleTunnelUpgrade(req, socket, head) {
-    if (expectedTokenDigest) {
-      const token = parseBearer(req.headers.authorization);
-      if (!tokensMatch(expectedTokenDigest, token)) {
+  async function handleTunnelUpgrade(req, socket, head) {
+    const bearer = parseBearer(req.headers.authorization);
+    let userId = null;
+    let tokenId = null;
+
+    if (authStore) {
+      const verified = await authStore.verifyToken(bearer);
+      if (socket.destroyed) return;
+      if (!verified) {
         socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n', () => {
           socket.destroy();
         });
         return;
       }
+      userId = verified.user.id;
+      tokenId = verified.tokenId;
+    } else if (expectedTokenDigest) {
+      if (!tokensMatch(expectedTokenDigest, bearer)) {
+        socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n', () => {
+          socket.destroy();
+        });
+        return;
+      }
+    } else if (requireAuth) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n', () => {
+        socket.destroy();
+      });
+      return;
     }
 
     const ws = acceptWebSocket(req, socket, head, { maxFrameBytes: maxFrameBytes + 64 });
@@ -329,6 +361,8 @@ export function createRelayServer({
           shareId,
           slug,
           url,
+          userId,
+          tokenId,
           ws,
           reconnectDigest: crypto.createHash('sha256').update(reconnectToken, 'utf8').digest(),
           streams: new Map(),
@@ -394,6 +428,10 @@ export function createRelayServer({
     if (pathname === null) {
       res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
       res.end('Bad Request');
+      return;
+    }
+
+    if (oauth && oauth.handleRequest(req, res)) {
       return;
     }
 
@@ -562,6 +600,7 @@ export function createRelayServer({
   return {
     server,
     revokeShare,
+    revokeSharesByToken,
     getActiveShareCount: () => sharesBySlug.size,
   };
 }
