@@ -1,0 +1,567 @@
+import crypto from 'node:crypto';
+import http from 'node:http';
+import {
+  CHUNK_SIZE,
+  DEFAULT_TUNNEL_PATH,
+  FRAME_DATA_REQ,
+  FRAME_DATA_RES,
+  FRAME_END_REQ,
+  FRAME_END_RES,
+  FRAME_RST,
+  MAX_FRAME_PAYLOAD,
+  MAX_STREAMS_PER_SHARE,
+  PING_INTERVAL_MS,
+  decodeBinaryFrame,
+  encodeBinaryFrame,
+  extractSubdomain,
+  filterHopByHopHeaders,
+  generateSlug,
+  splitBuffer,
+} from './protocol.js';
+import { acceptWebSocket } from './ws.js';
+
+function tokensMatch(expectedDigest, candidate) {
+  if (typeof candidate !== 'string' || !candidate) return false;
+  const candidateDigest = crypto.createHash('sha256').update(candidate, 'utf8').digest();
+  return crypto.timingSafeEqual(expectedDigest, candidateDigest);
+}
+
+function parseBearer(authHeader) {
+  if (typeof authHeader !== 'string') return '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : '';
+}
+
+function safePathname(rawUrl) {
+  try {
+    return new URL(rawUrl || '/', 'http://localhost').pathname;
+  } catch {
+    return null;
+  }
+}
+
+function formatShareUrl(scheme, slug, baseDomain, port) {
+  const defaultPort = (scheme === 'https' && port === 443) || (scheme === 'http' && port === 80);
+  const portSuffix = port && !defaultPort ? `:${port}` : '';
+  return `${scheme}://${slug}.${baseDomain}${portSuffix}`;
+}
+
+function buildRawHttpResponse(status, headers = {}) {
+  const reason = http.STATUS_CODES[status] || '';
+  const lines = [`HTTP/1.1 ${status}${reason ? ` ${reason}` : ''}`];
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        lines.push(`${name}: ${item}`);
+      }
+    } else {
+      lines.push(`${name}: ${value}`);
+    }
+  }
+  return `${lines.join('\r\n')}\r\n\r\n`;
+}
+
+export function createRelayServer({
+  baseDomain = 'share.local',
+  scheme = 'http',
+  tunnelPath = DEFAULT_TUNNEL_PATH,
+  authToken,
+  maxFrameBytes = MAX_FRAME_PAYLOAD,
+  maxStreamsPerShare = MAX_STREAMS_PER_SHARE,
+  idleStreamTimeoutMs = 60_000,
+  pingIntervalMs = PING_INTERVAL_MS,
+  pongTimeoutMs = 15_000,
+  publicPort,
+} = {}) {
+  const expectedTokenDigest = authToken
+    ? crypto.createHash('sha256').update(String(authToken), 'utf8').digest()
+    : null;
+
+  const sharesBySlug = new Map();
+  const sharesById = new Map();
+  const activeWsConnections = new Set();
+
+  function abortStream(share, streamId, reason = 'stream_reset', sendReset = false) {
+    const stream = share.streams.get(streamId);
+    if (!stream) return;
+    share.streams.delete(streamId);
+    if (stream.idleTimer) clearTimeout(stream.idleTimer);
+    stream.closed = true;
+
+    if (sendReset && share.ws.isOpen) {
+      share.ws.sendBinary(encodeBinaryFrame(FRAME_RST, streamId, Buffer.from(reason, 'utf8')));
+    }
+
+    if (stream.kind === 'http') {
+      const { res } = stream;
+      if (!res.headersSent) {
+        res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('Bad Gateway');
+      } else if (!res.writableEnded) {
+        res.destroy();
+      }
+    } else if (stream.kind === 'ws') {
+      const { socket } = stream;
+      if (!stream.opened && !socket.destroyed && socket.writable) {
+        socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n', () => {
+          socket.destroy();
+        });
+      } else {
+        socket.destroy();
+      }
+    }
+  }
+
+  function touchStream(share, stream) {
+    if (stream.idleTimer) clearTimeout(stream.idleTimer);
+    if (idleStreamTimeoutMs <= 0) return;
+    stream.idleTimer = setTimeout(() => {
+      abortStream(share, stream.id, 'idle_timeout', true);
+    }, idleStreamTimeoutMs);
+    stream.idleTimer.unref?.();
+  }
+
+  function teardownShare(share) {
+    if (share.pingTimer) {
+      clearInterval(share.pingTimer);
+      share.pingTimer = null;
+    }
+    if (sharesBySlug.get(share.slug) === share) {
+      sharesBySlug.delete(share.slug);
+    }
+    for (const streamId of [...share.streams.keys()]) {
+      abortStream(share, streamId, 'tunnel_disconnected', false);
+    }
+  }
+
+  function revokeShare(shareId, reason = 'revoked') {
+    const share = sharesById.get(shareId);
+    if (!share) return false;
+    share.revoked = true;
+    sharesById.delete(shareId);
+    if (share.ws.isOpen) {
+      share.ws.sendText(JSON.stringify({ type: 'revoke', shareId, reason }));
+      share.ws.close(1000, reason);
+    }
+    teardownShare(share);
+    return true;
+  }
+
+  function allocateSlug() {
+    for (let i = 0; i < 16; i += 1) {
+      const candidate = generateSlug(10);
+      if (!sharesBySlug.has(candidate)) return candidate;
+    }
+    throw new Error('Failed to allocate unique subdomain');
+  }
+
+  function handleTunnelControl(share, msg) {
+    if (msg.type === 'pong') {
+      share.lastPongAt = Date.now();
+      return;
+    }
+    if (msg.type === 'ping') {
+      share.ws.sendText(JSON.stringify({ type: 'pong' }));
+      return;
+    }
+    if (msg.type === 'http_res') {
+      const stream = share.streams.get(msg.streamId);
+      if (!stream || stream.kind !== 'http' || stream.headersSent) return;
+      const status = Number(msg.status);
+      if (!Number.isInteger(status) || status < 100 || status > 599) {
+        abortStream(share, msg.streamId, 'invalid_status', true);
+        return;
+      }
+      stream.headersSent = true;
+      touchStream(share, stream);
+      stream.res.writeHead(status, filterHopByHopHeaders(msg.headers));
+      return;
+    }
+    if (msg.type === 'ws_opened') {
+      const stream = share.streams.get(msg.streamId);
+      if (!stream || stream.kind !== 'ws' || stream.opened) return;
+      const status = Number(msg.status);
+      if (!Number.isInteger(status) || status < 100 || status > 599) {
+        abortStream(share, msg.streamId, 'invalid_ws_status', true);
+        return;
+      }
+      stream.opened = true;
+      touchStream(share, stream);
+      stream.socket.write(buildRawHttpResponse(status, msg.headers));
+      if (status === 101 && stream.pendingHead && stream.pendingHead.length > 0) {
+        for (const chunk of splitBuffer(stream.pendingHead, CHUNK_SIZE)) {
+          share.ws.sendBinary(encodeBinaryFrame(FRAME_DATA_REQ, stream.id, chunk));
+        }
+        stream.pendingHead = null;
+      }
+      return;
+    }
+    if (msg.type === 'ws_close') {
+      const stream = share.streams.get(msg.streamId);
+      if (!stream) return;
+      share.streams.delete(msg.streamId);
+      if (stream.idleTimer) clearTimeout(stream.idleTimer);
+      stream.closed = true;
+      if (stream.kind === 'ws') {
+        stream.socket.end();
+      }
+    }
+  }
+
+  function handleTunnelBinary(share, raw) {
+    const frame = decodeBinaryFrame(raw);
+    if (!frame) {
+      share.ws.close(1002, 'Invalid binary frame');
+      return;
+    }
+    if (frame.payload.length > maxFrameBytes) {
+      abortStream(share, frame.streamId, 'frame_too_large', true);
+      return;
+    }
+    const stream = share.streams.get(frame.streamId);
+    if (!stream) return;
+    share.lastPongAt = Date.now();
+    touchStream(share, stream);
+
+    if (frame.type === FRAME_DATA_RES) {
+      if (stream.kind === 'http') {
+        if (!stream.res.writableEnded) {
+          stream.res.write(frame.payload);
+        }
+      } else if (stream.kind === 'ws') {
+        if (!stream.socket.destroyed && stream.socket.writable) {
+          stream.socket.write(frame.payload);
+        }
+      }
+      return;
+    }
+
+    if (frame.type === FRAME_END_RES) {
+      share.streams.delete(frame.streamId);
+      if (stream.idleTimer) clearTimeout(stream.idleTimer);
+      stream.closed = true;
+      if (stream.kind === 'http') {
+        if (!stream.res.headersSent) {
+          stream.res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+          stream.res.end('Bad Gateway');
+        } else if (!stream.res.writableEnded) {
+          stream.res.end();
+        }
+      } else if (stream.kind === 'ws') {
+        if (!stream.socket.destroyed) stream.socket.end();
+      }
+      return;
+    }
+
+    if (frame.type === FRAME_RST) {
+      abortStream(share, frame.streamId, 'upstream_reset', false);
+    }
+  }
+
+  function handleTunnelUpgrade(req, socket, head) {
+    if (expectedTokenDigest) {
+      const token = parseBearer(req.headers.authorization);
+      if (!tokensMatch(expectedTokenDigest, token)) {
+        socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n', () => {
+          socket.destroy();
+        });
+        return;
+      }
+    }
+
+    const ws = acceptWebSocket(req, socket, head, { maxFrameBytes: maxFrameBytes + 64 });
+    if (!ws) return;
+    activeWsConnections.add(ws);
+
+    let share = null;
+    const regTimer = setTimeout(() => {
+      if (!share && ws.isOpen) ws.close(1008, 'Registration timeout');
+    }, 10_000);
+    regTimer.unref?.();
+
+    ws.on('text', (text) => {
+      let msg;
+      try {
+        msg = JSON.parse(text);
+      } catch {
+        ws.close(1002, 'Invalid JSON');
+        return;
+      }
+      if (!msg || typeof msg !== 'object') {
+        ws.close(1002, 'Invalid message');
+        return;
+      }
+
+      if (!share) {
+        if (msg.type !== 'register') {
+          ws.close(1002, 'Expected register');
+          return;
+        }
+        clearTimeout(regTimer);
+
+        let shareId;
+        let slug;
+        let reconnectToken;
+
+        const existing = typeof msg.shareId === 'string' ? sharesById.get(msg.shareId) : null;
+        if (existing && !existing.revoked) {
+          if (!tokensMatch(existing.reconnectDigest, msg.reconnectToken)) {
+            ws.close(1008, 'Invalid reconnect token');
+            return;
+          }
+          if (existing.ws.isOpen) {
+            existing.ws.close(1000, 'replaced');
+          }
+          teardownShare(existing);
+          shareId = existing.shareId;
+          slug = existing.slug;
+          reconnectToken = msg.reconnectToken;
+        } else {
+          shareId = crypto.randomUUID();
+          slug = allocateSlug();
+          reconnectToken = crypto.randomBytes(24).toString('hex');
+        }
+
+        const effectivePort = publicPort ?? server.address()?.port;
+        const url = formatShareUrl(scheme, slug, baseDomain, effectivePort);
+        share = {
+          shareId,
+          slug,
+          url,
+          ws,
+          reconnectDigest: crypto.createHash('sha256').update(reconnectToken, 'utf8').digest(),
+          streams: new Map(),
+          nextStreamId: 1,
+          revoked: false,
+          lastPongAt: Date.now(),
+          pingTimer: null,
+        };
+
+        sharesBySlug.set(slug, share);
+        sharesById.set(shareId, share);
+
+        if (pingIntervalMs > 0) {
+          share.pingTimer = setInterval(() => {
+            if (!ws.isOpen) return;
+            if (Date.now() - share.lastPongAt > pingIntervalMs + pongTimeoutMs) {
+              ws.close(1001, 'Ping timeout');
+              return;
+            }
+            ws.sendText(JSON.stringify({ type: 'ping' }));
+          }, pingIntervalMs);
+          share.pingTimer.unref?.();
+        }
+
+        ws.sendText(
+          JSON.stringify({
+            type: 'registered',
+            shareId,
+            slug,
+            url,
+            reconnectToken,
+          })
+        );
+        return;
+      }
+
+      handleTunnelControl(share, msg);
+    });
+
+    ws.on('binary', (buf) => {
+      if (!share) {
+        ws.close(1002, 'Register first');
+        return;
+      }
+      handleTunnelBinary(share, buf);
+    });
+
+    ws.on('error', () => {
+      // Handled by close.
+    });
+
+    ws.on('close', () => {
+      clearTimeout(regTimer);
+      activeWsConnections.delete(ws);
+      if (share) {
+        teardownShare(share);
+      }
+    });
+  }
+
+  const server = http.createServer((req, res) => {
+    const pathname = safePathname(req.url);
+    if (pathname === null) {
+      res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
+
+    const slug = extractSubdomain(req.headers.host, baseDomain);
+    if (!slug) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+
+    const share = sharesBySlug.get(slug);
+    if (!share || !share.ws.isOpen) {
+      res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('Share offline');
+      return;
+    }
+
+    if (share.streams.size >= maxStreamsPerShare) {
+      res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('Too many concurrent requests');
+      return;
+    }
+
+    const streamId = share.nextStreamId++;
+    const stream = {
+      id: streamId,
+      kind: 'http',
+      res,
+      headersSent: false,
+      closed: false,
+      idleTimer: null,
+    };
+    share.streams.set(streamId, stream);
+    touchStream(share, stream);
+
+    const headers = filterHopByHopHeaders(req.headers);
+    share.ws.sendText(
+      JSON.stringify({
+        type: 'http_req',
+        streamId,
+        method: req.method,
+        path: req.url,
+        headers,
+      })
+    );
+
+    req.on('data', (chunk) => {
+      if (stream.closed || !share.ws.isOpen) return;
+      touchStream(share, stream);
+      for (const piece of splitBuffer(chunk, CHUNK_SIZE)) {
+        share.ws.sendBinary(encodeBinaryFrame(FRAME_DATA_REQ, streamId, piece));
+      }
+    });
+
+    req.on('end', () => {
+      if (stream.closed || !share.ws.isOpen) return;
+      share.ws.sendBinary(encodeBinaryFrame(FRAME_END_REQ, streamId));
+    });
+
+    req.on('error', () => {
+      abortStream(share, streamId, 'client_error', true);
+    });
+
+    res.on('close', () => {
+      if (!res.writableEnded && !stream.closed) {
+        abortStream(share, streamId, 'client_closed', true);
+      }
+    });
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    const pathname = safePathname(req.url);
+    if (pathname === null) {
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n', () => {
+        socket.destroy();
+      });
+      return;
+    }
+
+    if (pathname === tunnelPath) {
+      handleTunnelUpgrade(req, socket, head);
+      return;
+    }
+
+    const slug = extractSubdomain(req.headers.host, baseDomain);
+    if (!slug) {
+      socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n', () => {
+        socket.destroy();
+      });
+      return;
+    }
+
+    const share = sharesBySlug.get(slug);
+    if (!share || !share.ws.isOpen) {
+      socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n', () => {
+        socket.destroy();
+      });
+      return;
+    }
+
+    if (share.streams.size >= maxStreamsPerShare) {
+      socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n', () => {
+        socket.destroy();
+      });
+      return;
+    }
+
+    const streamId = share.nextStreamId++;
+    const stream = {
+      id: streamId,
+      kind: 'ws',
+      socket,
+      opened: false,
+      pendingHead: head && head.length > 0 ? head : null,
+      closed: false,
+      idleTimer: null,
+    };
+    share.streams.set(streamId, stream);
+    touchStream(share, stream);
+
+    socket.setTimeout(0);
+    socket.setNoDelay(true);
+
+    share.ws.sendText(
+      JSON.stringify({
+        type: 'ws_open',
+        streamId,
+        path: req.url,
+        headers: req.headers,
+      })
+    );
+
+    socket.on('data', (chunk) => {
+      if (stream.closed || !share.ws.isOpen) return;
+      touchStream(share, stream);
+      for (const piece of splitBuffer(chunk, CHUNK_SIZE)) {
+        share.ws.sendBinary(encodeBinaryFrame(FRAME_DATA_REQ, streamId, piece));
+      }
+    });
+
+    socket.on('end', () => {
+      if (stream.closed || !share.ws.isOpen) return;
+      share.ws.sendBinary(encodeBinaryFrame(FRAME_END_REQ, streamId));
+    });
+
+    socket.on('error', () => {
+      abortStream(share, streamId, 'client_ws_error', true);
+    });
+
+    socket.on('close', () => {
+      if (!stream.closed) {
+        abortStream(share, streamId, 'client_ws_closed', true);
+      }
+    });
+  });
+
+  server.once('close', () => {
+    for (const ws of [...activeWsConnections]) {
+      ws.close(1001, 'Server shutting down');
+    }
+    for (const share of [...sharesBySlug.values()]) {
+      teardownShare(share);
+    }
+  });
+
+  return {
+    server,
+    revokeShare,
+    getActiveShareCount: () => sharesBySlug.size,
+  };
+}

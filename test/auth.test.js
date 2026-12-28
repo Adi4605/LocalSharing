@@ -115,11 +115,19 @@ describe('auth and expiration', () => {
   });
 
   it('parses CLI flags with defaults and validates errors', () => {
-    assert.deepEqual(parseArgs(['3000']), { port: 3000, expires: '2h', password: undefined });
+    assert.deepEqual(parseArgs(['3000']), {
+      port: 3000,
+      expires: '2h',
+      password: undefined,
+      relayUrl: undefined,
+      relayToken: undefined,
+    });
     assert.deepEqual(parseArgs(['3000', '--expires', '30m', '--password=pw']), {
       port: 3000,
       expires: '30m',
       password: 'pw',
+      relayUrl: undefined,
+      relayToken: undefined,
     });
     assert.match(parseArgs(['3000', '--unknown']).error, /Unknown option/);
     assert.match(parseArgs(['3000', '--expires']).error, /Missing value/);

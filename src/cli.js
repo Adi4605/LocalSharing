@@ -18,6 +18,8 @@ export function parseArgs(argv) {
   let port = null;
   let expires = '2h';
   let password;
+  let relayUrl;
+  let relayToken;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -31,6 +33,16 @@ export function parseArgs(argv) {
       password = argv[++i];
     } else if (arg.startsWith('--password=')) {
       password = arg.slice('--password='.length);
+    } else if (arg === '--relay') {
+      if (i + 1 >= argv.length) return { error: 'Missing value for --relay' };
+      relayUrl = argv[++i];
+    } else if (arg.startsWith('--relay=')) {
+      relayUrl = arg.slice('--relay='.length);
+    } else if (arg === '--relay-token') {
+      if (i + 1 >= argv.length) return { error: 'Missing value for --relay-token' };
+      relayToken = argv[++i];
+    } else if (arg.startsWith('--relay-token=')) {
+      relayToken = arg.slice('--relay-token='.length);
     } else if (arg.startsWith('-')) {
       return { error: `Unknown option: ${arg}` };
     } else if (port === null) {
@@ -42,10 +54,13 @@ export function parseArgs(argv) {
   }
 
   if (port === null) {
-    return { error: 'Usage: share <port> [--expires <duration>] [--password <password>]' };
+    return {
+      error:
+        'Usage: share <port> [--expires <duration>] [--password <password>] [--relay <url>] [--relay-token <token>]',
+    };
   }
 
-  return { port, expires, password };
+  return { port, expires, password, relayUrl, relayToken };
 }
 
 function closeServer(server) {
@@ -75,6 +90,8 @@ export async function startShare(
     authOptions = {},
     commentsFile = DEFAULT_COMMENTS_FILE,
     commentsOptions = {},
+    relayUrl,
+    relayToken,
     onTunnelExit,
   } = {}
 ) {
@@ -96,9 +113,19 @@ export async function startShare(
   const dashboardUrl = `http://127.0.0.1:${dashboardPort}`;
   let tunnel;
 
+  const resolvedTunnelOptions = relayUrl
+    ? {
+        provider: 'relay',
+        relayUrl,
+        token: relayToken,
+        expiresAt: auth.expiresAt,
+        ...tunnelOptions,
+      }
+    : tunnelOptions;
+
   try {
     tunnel = await startTunnel(proxyUrl, {
-      ...tunnelOptions,
+      ...resolvedTunnelOptions,
       onExit: (code, signal) => {
         if (onTunnelExit) onTunnelExit(code, signal);
       },
@@ -160,6 +187,8 @@ async function main() {
     session = await startShare(parsed.port, {
       expires: parsed.expires,
       password: parsed.password,
+      relayUrl: parsed.relayUrl,
+      relayToken: parsed.relayToken,
       onTunnelExit: (code, signal) => {
         if (shuttingDown) return;
         console.error(`Tunnel exited unexpectedly (code ${code}, signal ${signal})`);
