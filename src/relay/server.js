@@ -69,6 +69,7 @@ export function createRelayServer({
   authToken,
   authStore,
   oauth,
+  hostApi,
   requireAuth = true,
   maxFrameBytes = MAX_FRAME_PAYLOAD,
   maxStreamsPerShare = MAX_STREAMS_PER_SHARE,
@@ -432,6 +433,10 @@ export function createRelayServer({
     }
 
     if (oauth && oauth.handleRequest(req, res)) {
+      return;
+    }
+
+    if (hostApi && hostApi.handleRequest(req, res)) {
       return;
     }
 
