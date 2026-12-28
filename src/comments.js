@@ -26,12 +26,12 @@ const CLIENT_SCRIPT = `(() => {
 
   const style = document.createElement('style');
   style.textContent = [
-    ':host { all: initial; font-family: system-ui, -apple-system, sans-serif; font-size: 13px; color: #111827; }',
-    '.ls-bar { position: fixed; right: 16px; bottom: 16px; z-index: 2147483646; display: flex; gap: 8px; }',
+    ':host { all: initial; position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; font-family: system-ui, -apple-system, sans-serif; font-size: 13px; color: #111827; }',
+    '.ls-bar { position: fixed; right: 16px; bottom: 16px; z-index: 2147483646; display: flex; gap: 8px; pointer-events: auto; }',
     '.ls-btn { border: 1px solid #d1d5db; background: #ffffff; color: #111827; border-radius: 999px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,0.12); }',
     '.ls-btn.active { background: #111827; color: #ffffff; border-color: #111827; }',
     '.ls-highlight { position: fixed; pointer-events: none; z-index: 2147483644; border: 2px solid #2563eb; background: rgba(37,99,235,0.08); border-radius: 2px; display: none; }',
-    '.ls-panel { position: fixed; right: 16px; bottom: 60px; width: 320px; max-height: 60vh; overflow: auto; z-index: 2147483646; background: #ffffff; border: 1px solid #d1d5db; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.16); padding: 12px; display: none; }',
+    '.ls-panel { position: fixed; right: 16px; bottom: 60px; width: 320px; max-height: 60vh; overflow: auto; z-index: 2147483646; background: #ffffff; border: 1px solid #d1d5db; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.16); padding: 12px; display: none; pointer-events: auto; }',
     '.ls-panel.open { display: block; }',
     '.ls-title { margin: 0 0 8px; font-size: 14px; font-weight: 700; }',
     '.ls-form { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }',
@@ -345,8 +345,19 @@ const CLIENT_SCRIPT = `(() => {
     renderPanel();
   }, true);
 
-  document.body.appendChild(host);
-  loadComments();
+  function mountWidget() {
+    const target = document.body || document.documentElement;
+    if (target && !host.isConnected) {
+      target.appendChild(host);
+    }
+    loadComments();
+  }
+
+  if (document.body || document.readyState !== 'loading') {
+    mountWidget();
+  } else {
+    document.addEventListener('DOMContentLoaded', mountWidget, { once: true });
+  }
 })();
 `;
 

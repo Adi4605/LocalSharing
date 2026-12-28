@@ -51,6 +51,17 @@ describe('comment injection and storage', () => {
         res.end('<!doctype html><html><body><h1 id="title">Hello</h1></body></html>');
         return;
       }
+      if (req.url === '/header-check') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(
+          `<html><body>${JSON.stringify({
+            ae: req.headers['accept-encoding'] ?? null,
+            inm: req.headers['if-none-match'] ?? null,
+            ims: req.headers['if-modified-since'] ?? null,
+          })}</body></html>`
+        );
+        return;
+      }
       if (req.url === '/gzip-page') {
         res.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip' });
         res.end(Buffer.from([0x1f, 0x8b, 0x08]));
@@ -104,6 +115,22 @@ describe('comment injection and storage', () => {
 
     const appended = injectCommentScript(Buffer.from('<h1>No body tag</h1>')).toString('utf8');
     assert.ok(appended.endsWith(`<script src="${COMMENT_SCRIPT_PATH}" defer></script>`));
+
+    // Strips accept-encoding and cache validators even when Accept is */*.
+    const hdrRes = await fetch(`http://127.0.0.1:${proxyPort}/header-check`, {
+      headers: {
+        Cookie: sessionCookie,
+        Accept: '*/*',
+        'Accept-Encoding': 'gzip, br',
+        'If-None-Match': '"old"',
+        'If-Modified-Since': 'Mon, 01 Jan 2024 00:00:00 GMT',
+      },
+    });
+    const hdrHtml = await hdrRes.text();
+    assert.match(hdrHtml, new RegExp(`<script src="${COMMENT_SCRIPT_PATH}" defer></script></body>`));
+    assert.match(hdrHtml, /"ae":null/);
+    assert.match(hdrHtml, /"inm":null/);
+    assert.match(hdrHtml, /"ims":null/);
   });
 
   it('serves text-only rendering client script behind auth', async () => {
@@ -116,7 +143,10 @@ describe('comment injection and storage', () => {
     assert.equal(scriptRes.status, 200);
     assert.match(scriptRes.headers.get('content-type'), /javascript/);
     const js = await scriptRes.text();
+    assert.doesNotThrow(() => new Function(js));
     assert.match(js, /\.textContent\s*=/);
+    assert.match(js, /position:\s*fixed/);
+    assert.match(js, /DOMContentLoaded/);
     assert.doesNotMatch(js, /innerHTML|outerHTML|document\.write/);
   });
 

@@ -40,8 +40,10 @@ export function createProxyServer(targetPort, { targetHost = '127.0.0.1', auth, 
     }
 
     const headers = { ...req.headers, host: targetAuthority };
-    if (comments && req.method === 'GET' && String(headers.accept || '').includes('text/html')) {
+    if (comments && req.method === 'GET') {
       delete headers['accept-encoding'];
+      delete headers['if-none-match'];
+      delete headers['if-modified-since'];
     }
     if (auth && headers.cookie) {
       const filteredCookie = stripCookie(headers.cookie, SESSION_COOKIE);
