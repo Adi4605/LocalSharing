@@ -1,0 +1,29 @@
+# Wildcard TLS via DNS-01 challenge (replace cloudflare with your DNS provider module).
+# Required env: BASE_DOMAIN, DNS_API_TOKEN
+
+*.{$BASE_DOMAIN} {
+  tls {
+    dns cloudflare {$DNS_API_TOKEN}
+  }
+  reverse_proxy relay:8080 {
+    header_up X-Forwarded-Proto https
+  }
+}
+
+relay.{$BASE_DOMAIN} {
+  tls {
+    dns cloudflare {$DNS_API_TOKEN}
+  }
+  reverse_proxy relay:8080 {
+    header_up X-Forwarded-Proto https
+  }
+}
+
+app.{$BASE_DOMAIN} {
+  tls {
+    dns cloudflare {$DNS_API_TOKEN}
+  }
+  reverse_proxy relay:8081 {
+    header_up X-Forwarded-Proto https
+  }
+}

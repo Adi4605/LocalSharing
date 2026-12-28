@@ -72,6 +72,7 @@ export function createRelayServer({
   oauth,
   hostApi,
   abuse,
+  healthCheck,
   requireAuth = true,
   maxFrameBytes = MAX_FRAME_PAYLOAD,
   maxStreamsPerShare = MAX_STREAMS_PER_SHARE,
@@ -459,6 +460,36 @@ export function createRelayServer({
     if (pathname === null) {
       res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
       res.end('Bad Request');
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/healthz') {
+      (async () => {
+        let healthy = true;
+        let dbStatus;
+        if (healthCheck) {
+          try {
+            const result = await healthCheck();
+            healthy = Boolean(result);
+            dbStatus = healthy ? 'ok' : 'error';
+          } catch {
+            healthy = false;
+            dbStatus = 'error';
+          }
+        }
+        const payload = {
+          ok: healthy,
+          activeShares: sharesBySlug.size,
+          uptimeSeconds: Math.floor(process.uptime()),
+          ...(dbStatus ? { db: dbStatus } : {}),
+        };
+        res.writeHead(healthy ? 200 : 503, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(JSON.stringify(payload));
+      })();
       return;
     }
 

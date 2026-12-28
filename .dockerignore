@@ -1,0 +1,11 @@
+node_modules
+.git
+.env
+.env.*
+comments.json
+comments.json.tmp
+backups
+test
+*.log
+.DS_Store
+Thumbs.db
