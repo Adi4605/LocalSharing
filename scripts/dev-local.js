@@ -4,11 +4,11 @@ import { pathToFileURL } from 'node:url';
 import { createMemoryBillingStore } from '../src/billing/plans.js';
 import { createAuth } from '../src/auth.js';
 import { COMMENTS_API_PATH, COMMENT_SCRIPT_PATH, MAX_BODY_BYTES, createCommentsStore } from '../src/comments.js';
+import { createPgAuthStore } from '../src/db/auth-pg.js';
 import { createPgCommentsStore } from '../src/db/comments-pg.js';
 import { createPgPool, runMigrations } from '../src/db/migrate.js';
 import { createProxyServer } from '../src/proxy.js';
 import { createAbuseControls } from '../src/relay/abuse.js';
-import { createMemoryAuthStore } from '../src/relay/auth-store.js';
 import { createHostApiHandler } from '../src/relay/comments-api.js';
 import { createGithubOAuthHandler } from '../src/relay/oauth.js';
 import { createRelayServer } from '../src/relay/server.js';
@@ -191,23 +191,17 @@ async function main() {
   console.log(applied.length ? `MIGRATIONS_APPLIED=${applied.join(',')}` : 'MIGRATIONS_UP_TO_DATE=true');
 
   const pgStore = createPgCommentsStore(pool);
-  const authStore = createMemoryAuthStore();
+  const authStore = createPgAuthStore(pool);
   const billingStore = createMemoryBillingStore();
   const abuse = createAbuseControls({
     adminToken: process.env.ADMIN_TOKEN || 'local-dev-admin-token',
   });
 
-  // Strictly dev-only user/token so local testing works before GitHub OAuth credentials are configured.
+  // Strictly dev-only user/token persisted in Postgres so restarts reuse the canonical users.id.
   const devUser = await authStore.upsertGithubUser({
     githubId: 'dev-local-1',
     login: 'local-dev',
     email: 'dev@localhost',
-  });
-  await pgStore.upsertUser({
-    id: devUser.id,
-    githubId: devUser.githubId,
-    login: devUser.login,
-    email: devUser.email,
   });
   const devToken = await authStore.issueToken(devUser.id, 'dev-local');
 
