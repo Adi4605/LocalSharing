@@ -64,8 +64,14 @@ const CLIENT_SCRIPT = `(() => {
   listBtn.className = 'ls-btn';
   listBtn.textContent = 'Comments (0)';
 
+  const reportBtn = document.createElement('button');
+  reportBtn.type = 'button';
+  reportBtn.className = 'ls-btn';
+  reportBtn.textContent = 'Report';
+
   bar.appendChild(modeBtn);
   bar.appendChild(listBtn);
+  bar.appendChild(reportBtn);
   shadow.appendChild(bar);
 
   const panel = document.createElement('div');
@@ -305,6 +311,22 @@ const CLIENT_SCRIPT = `(() => {
     panelOpen = !panelOpen;
     if (!panelOpen) selectedSelector = null;
     renderPanel();
+  });
+
+  reportBtn.addEventListener('click', async () => {
+    const reason = window.prompt('Describe the abuse or issue to report:');
+    if (!reason || !reason.trim()) return;
+    try {
+      const res = await fetch('/__share/report', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reason: reason.trim().slice(0, 500) }),
+      });
+      reportBtn.textContent = res.ok ? 'Reported' : 'Report failed';
+      setTimeout(() => { reportBtn.textContent = 'Report'; }, 3000);
+    } catch {
+      reportBtn.textContent = 'Report failed';
+    }
   });
 
   document.addEventListener('mousemove', (ev) => {

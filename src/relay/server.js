@@ -18,6 +18,7 @@ import {
   generateSlug,
   splitBuffer,
 } from './protocol.js';
+import { REPORT_PATH } from './abuse.js';
 import { acceptWebSocket } from './ws.js';
 
 function tokensMatch(expectedDigest, candidate) {
@@ -70,6 +71,7 @@ export function createRelayServer({
   authStore,
   oauth,
   hostApi,
+  abuse,
   requireAuth = true,
   maxFrameBytes = MAX_FRAME_PAYLOAD,
   maxStreamsPerShare = MAX_STREAMS_PER_SHARE,
@@ -239,6 +241,20 @@ export function createRelayServer({
     touchStream(share, stream);
 
     if (frame.type === FRAME_DATA_RES) {
+      if (abuse) {
+        const quota = abuse.consumeBandwidth(share.shareId, frame.payload.length);
+        if (!quota.allowed) {
+          abuse.recordAudit({
+            action: 'quota_exceeded',
+            shareId: share.shareId,
+            slug: share.slug,
+            bytes: quota.used,
+          });
+          abortStream(share, frame.streamId, 'bandwidth_quota_exceeded', true);
+          return;
+        }
+      }
+      stream.bytes = (stream.bytes || 0) + frame.payload.length;
       if (stream.kind === 'http') {
         if (!stream.res.writableEnded) {
           stream.res.write(frame.payload);
@@ -261,6 +277,16 @@ export function createRelayServer({
           stream.res.end('Bad Gateway');
         } else if (!stream.res.writableEnded) {
           stream.res.end();
+        }
+        if (abuse) {
+          abuse.recordAudit({
+            action: 'http_request',
+            shareId: share.shareId,
+            slug: share.slug,
+            ip: stream.ip,
+            status: stream.res.statusCode,
+            bytes: stream.bytes || 0,
+          });
         }
       } else if (stream.kind === 'ws') {
         if (!stream.socket.destroyed) stream.socket.end();
@@ -338,6 +364,10 @@ export function createRelayServer({
         let reconnectToken;
 
         const existing = typeof msg.shareId === 'string' ? sharesById.get(msg.shareId) : null;
+        if (abuse && abuse.isSuspended(msg.shareId, existing?.slug)) {
+          ws.close(1008, 'Share suspended');
+          return;
+        }
         if (existing && !existing.revoked) {
           if (!tokensMatch(existing.reconnectDigest, msg.reconnectToken)) {
             ws.close(1008, 'Invalid reconnect token');
@@ -440,6 +470,16 @@ export function createRelayServer({
       return;
     }
 
+    if (
+      abuse &&
+      abuse.handleAdminRequest(req, res, {
+        onSuspend: (shareId, reason) => revokeShare(shareId, reason),
+        getShareById: (shareId) => sharesById.get(shareId),
+      })
+    ) {
+      return;
+    }
+
     const slug = extractSubdomain(req.headers.host, baseDomain);
     if (!slug) {
       res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
@@ -448,10 +488,36 @@ export function createRelayServer({
     }
 
     const share = sharesBySlug.get(slug);
+    if (abuse && abuse.isSuspended(share?.shareId, slug)) {
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('Share suspended');
+      return;
+    }
+    if (abuse && pathname === REPORT_PATH) {
+      abuse.handleReport(req, res, { shareId: share?.shareId ?? null, slug });
+      return;
+    }
     if (!share || !share.ws.isOpen) {
       res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
       res.end('Share offline');
       return;
+    }
+
+    if (abuse) {
+      const rate = abuse.checkRateLimit(slug, req);
+      if (!rate.allowed) {
+        res.setHeader('Retry-After', String(rate.retryAfter));
+        abuse.recordAudit({
+          action: 'rate_limited',
+          shareId: share.shareId,
+          slug,
+          ip: abuse.getClientIp(req),
+          status: 429,
+        });
+        res.writeHead(429, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('Too Many Requests');
+        return;
+      }
     }
 
     if (share.streams.size >= maxStreamsPerShare) {
@@ -465,6 +531,8 @@ export function createRelayServer({
       id: streamId,
       kind: 'http',
       res,
+      ip: abuse ? abuse.getClientIp(req) : undefined,
+      bytes: 0,
       headersSent: false,
       closed: false,
       idleTimer: null,
@@ -485,6 +553,25 @@ export function createRelayServer({
 
     req.on('data', (chunk) => {
       if (stream.closed || !share.ws.isOpen) return;
+      if (abuse) {
+        const quota = abuse.consumeBandwidth(share.shareId, chunk.length);
+        if (!quota.allowed) {
+          abuse.recordAudit({
+            action: 'quota_exceeded',
+            shareId: share.shareId,
+            slug,
+            ip: stream.ip,
+            bytes: quota.used,
+          });
+          if (!res.headersSent) {
+            res.writeHead(429, { 'content-type': 'text/plain; charset=utf-8' });
+            res.end('Bandwidth quota exceeded');
+          }
+          abortStream(share, streamId, 'bandwidth_quota_exceeded', true);
+          return;
+        }
+      }
+      stream.bytes += chunk.length;
       touchStream(share, stream);
       for (const piece of splitBuffer(chunk, CHUNK_SIZE)) {
         share.ws.sendBinary(encodeBinaryFrame(FRAME_DATA_REQ, streamId, piece));
@@ -530,11 +617,34 @@ export function createRelayServer({
     }
 
     const share = sharesBySlug.get(slug);
+    if (abuse && abuse.isSuspended(share?.shareId, slug)) {
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n', () => {
+        socket.destroy();
+      });
+      return;
+    }
     if (!share || !share.ws.isOpen) {
       socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n', () => {
         socket.destroy();
       });
       return;
+    }
+    if (abuse) {
+      const rate = abuse.checkRateLimit(slug, req);
+      if (!rate.allowed) {
+        abuse.recordAudit({
+          action: 'rate_limited',
+          shareId: share.shareId,
+          slug,
+          ip: abuse.getClientIp(req),
+          status: 429,
+        });
+        socket.end(
+          `HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${rate.retryAfter}\r\nConnection: close\r\n\r\n`,
+          () => socket.destroy()
+        );
+        return;
+      }
     }
 
     if (share.streams.size >= maxStreamsPerShare) {
@@ -571,6 +681,19 @@ export function createRelayServer({
 
     socket.on('data', (chunk) => {
       if (stream.closed || !share.ws.isOpen) return;
+      if (abuse) {
+        const quota = abuse.consumeBandwidth(share.shareId, chunk.length);
+        if (!quota.allowed) {
+          abuse.recordAudit({
+            action: 'quota_exceeded',
+            shareId: share.shareId,
+            slug,
+            bytes: quota.used,
+          });
+          abortStream(share, streamId, 'bandwidth_quota_exceeded', true);
+          return;
+        }
+      }
       touchStream(share, stream);
       for (const piece of splitBuffer(chunk, CHUNK_SIZE)) {
         share.ws.sendBinary(encodeBinaryFrame(FRAME_DATA_REQ, streamId, piece));
