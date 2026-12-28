@@ -16,6 +16,8 @@ import {
   extractSubdomain,
   filterHopByHopHeaders,
   generateSlug,
+  isSafeHeaderValue,
+  isValidHeaderName,
   splitBuffer,
 } from './protocol.js';
 import { checkShareLimit } from '../billing/plans.js';
@@ -51,17 +53,35 @@ function formatShareUrl(scheme, slug, baseDomain, port) {
 function buildRawHttpResponse(status, headers = {}) {
   const reason = http.STATUS_CODES[status] || '';
   const lines = [`HTTP/1.1 ${status}${reason ? ` ${reason}` : ''}`];
-  for (const [name, value] of Object.entries(headers)) {
-    if (value === undefined) continue;
+  for (const [name, value] of Object.entries(headers || {})) {
+    if (value === undefined || !isValidHeaderName(name)) continue;
     if (Array.isArray(value)) {
       for (const item of value) {
-        lines.push(`${name}: ${item}`);
+        const str = String(item);
+        if (isSafeHeaderValue(str)) lines.push(`${name}: ${str}`);
       }
     } else {
-      lines.push(`${name}: ${value}`);
+      const str = String(value);
+      if (isSafeHeaderValue(str)) lines.push(`${name}: ${str}`);
     }
   }
   return `${lines.join('\r\n')}\r\n\r\n`;
+}
+
+function sanitizeResponseHeaders(headers = {}) {
+  const filtered = filterHopByHopHeaders(headers);
+  const out = {};
+  for (const [name, value] of Object.entries(filtered)) {
+    if (!isValidHeaderName(name)) continue;
+    if (Array.isArray(value)) {
+      const safeItems = value.map(String).filter(isSafeHeaderValue);
+      if (safeItems.length > 0) out[name] = safeItems;
+    } else {
+      const str = String(value);
+      if (isSafeHeaderValue(str)) out[name] = str;
+    }
+  }
+  return out;
 }
 
 export function createRelayServer({
@@ -79,6 +99,8 @@ export function createRelayServer({
   requireAuth = true,
   maxFrameBytes = MAX_FRAME_PAYLOAD,
   maxStreamsPerShare = MAX_STREAMS_PER_SHARE,
+  maxActiveTunnels = 1000,
+  reconnectGraceMs = 5 * 60_000,
   idleStreamTimeoutMs = 60_000,
   pingIntervalMs = PING_INTERVAL_MS,
   pongTimeoutMs = 15_000,
@@ -132,7 +154,7 @@ export function createRelayServer({
     stream.idleTimer.unref?.();
   }
 
-  function teardownShare(share) {
+  function teardownShare(share, { allowReconnect = true } = {}) {
     if (share.pingTimer) {
       clearInterval(share.pingTimer);
       share.pingTimer = null;
@@ -142,6 +164,23 @@ export function createRelayServer({
     }
     for (const streamId of [...share.streams.keys()]) {
       abortStream(share, streamId, 'tunnel_disconnected', false);
+    }
+    if (!allowReconnect || share.revoked) {
+      if (share.gcTimer) {
+        clearTimeout(share.gcTimer);
+        share.gcTimer = null;
+      }
+      if (sharesById.get(share.shareId) === share) {
+        sharesById.delete(share.shareId);
+      }
+    } else if (reconnectGraceMs > 0 && !share.gcTimer) {
+      share.gcTimer = setTimeout(() => {
+        share.gcTimer = null;
+        if (sharesById.get(share.shareId) === share && !share.ws.isOpen) {
+          sharesById.delete(share.shareId);
+        }
+      }, reconnectGraceMs);
+      share.gcTimer.unref?.();
     }
   }
 
@@ -154,7 +193,7 @@ export function createRelayServer({
       share.ws.sendText(JSON.stringify({ type: 'revoke', shareId, reason }));
       share.ws.close(1000, reason);
     }
-    teardownShare(share);
+    teardownShare(share, { allowReconnect: false });
     return true;
   }
 
@@ -195,7 +234,7 @@ export function createRelayServer({
       }
       stream.headersSent = true;
       touchStream(share, stream);
-      stream.res.writeHead(status, filterHopByHopHeaders(msg.headers));
+      stream.res.writeHead(status, sanitizeResponseHeaders(msg.headers));
       return;
     }
     if (msg.type === 'ws_opened') {
@@ -333,11 +372,19 @@ export function createRelayServer({
       return;
     }
 
+    if (activeWsConnections.size >= maxActiveTunnels) {
+      socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n', () => {
+        socket.destroy();
+      });
+      return;
+    }
+
     const ws = acceptWebSocket(req, socket, head, { maxFrameBytes: maxFrameBytes + 64 });
     if (!ws) return;
     activeWsConnections.add(ws);
 
     let share = null;
+    let registering = false;
     const regTimer = setTimeout(() => {
       if (!share && ws.isOpen) ws.close(1008, 'Registration timeout');
     }, 10_000);
@@ -357,10 +404,15 @@ export function createRelayServer({
       }
 
       if (!share) {
+        if (registering) {
+          ws.close(1002, 'Registration already in progress');
+          return;
+        }
         if (msg.type !== 'register') {
           ws.close(1002, 'Expected register');
           return;
         }
+        registering = true;
         clearTimeout(regTimer);
 
         let shareId;
@@ -373,14 +425,19 @@ export function createRelayServer({
           return;
         }
         if (existing && !existing.revoked) {
-          if (!tokensMatch(existing.reconnectDigest, msg.reconnectToken)) {
-            ws.close(1008, 'Invalid reconnect token');
+          // Enforce owner identity match in addition to reconnectToken to prevent cross-user hijack.
+          if (existing.userId !== userId || !tokensMatch(existing.reconnectDigest, msg.reconnectToken)) {
+            ws.close(1008, 'Invalid reconnect credentials');
             return;
+          }
+          if (existing.gcTimer) {
+            clearTimeout(existing.gcTimer);
+            existing.gcTimer = null;
           }
           if (existing.ws.isOpen) {
             existing.ws.close(1000, 'replaced');
           }
-          teardownShare(existing);
+          teardownShare(existing, { allowReconnect: false });
           shareId = existing.shareId;
           slug = existing.slug;
           reconnectToken = msg.reconnectToken;
@@ -413,6 +470,8 @@ export function createRelayServer({
           reconnectToken = crypto.randomBytes(24).toString('hex');
         }
 
+        if (!ws.isOpen) return;
+
         const effectivePort = publicPort ?? server.address()?.port;
         const url = formatShareUrl(scheme, slug, baseDomain, effectivePort);
         share = {
@@ -428,6 +487,7 @@ export function createRelayServer({
           revoked: false,
           lastPongAt: Date.now(),
           pingTimer: null,
+          gcTimer: null,
         };
 
         sharesBySlug.set(slug, share);
@@ -519,30 +579,26 @@ export function createRelayServer({
       return;
     }
 
-    if (oauth && oauth.handleRequest(req, res)) {
-      return;
-    }
-
-    if (billing && billing.handleRequest(req, res)) {
-      return;
-    }
-
-    if (hostApi && hostApi.handleRequest(req, res)) {
-      return;
-    }
-
-    if (
-      abuse &&
-      abuse.handleAdminRequest(req, res, {
-        onSuspend: (shareId, reason) => revokeShare(shareId, reason),
-        getShareById: (shareId) => sharesById.get(shareId),
-      })
-    ) {
-      return;
-    }
-
     const slug = extractSubdomain(req.headers.host, baseDomain);
     if (!slug) {
+      if (oauth && oauth.handleRequest(req, res)) {
+        return;
+      }
+      if (billing && billing.handleRequest(req, res)) {
+        return;
+      }
+      if (hostApi && hostApi.handleRequest(req, res)) {
+        return;
+      }
+      if (
+        abuse &&
+        abuse.handleAdminRequest(req, res, {
+          onSuspend: (shareId, reason) => revokeShare(shareId, reason),
+          getShareById: (shareId) => sharesById.get(shareId),
+        })
+      ) {
+        return;
+      }
       res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
       res.end('Not Found');
       return;
@@ -781,8 +837,8 @@ export function createRelayServer({
     for (const ws of [...activeWsConnections]) {
       ws.close(1001, 'Server shutting down');
     }
-    for (const share of [...sharesBySlug.values()]) {
-      teardownShare(share);
+    for (const share of [...sharesById.values()]) {
+      teardownShare(share, { allowReconnect: false });
     }
   });
 

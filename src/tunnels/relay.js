@@ -12,9 +12,15 @@ import {
   decodeBinaryFrame,
   encodeBinaryFrame,
   filterHopByHopHeaders,
+  isSafeHeaderValue,
+  isSafeHttpPath,
+  isValidHeaderName,
+  isValidHttpMethod,
   splitBuffer,
 } from '../relay/protocol.js';
 import { connectWebSocket } from '../relay/ws.js';
+
+const MAX_UPSTREAM_WS_HEADER_BYTES = 16 * 1024;
 
 function normalizeRelayUrl(relayUrl) {
   const parsed = new URL(relayUrl);
@@ -106,6 +112,18 @@ export function startRelayTunnel(
 
   function handleHttpReq(activeWs, msg) {
     const { streamId, method, path, headers = {} } = msg;
+    if (
+      !Number.isInteger(streamId) ||
+      streamId <= 0 ||
+      streams.has(streamId) ||
+      !isValidHttpMethod(method) ||
+      !isSafeHttpPath(path)
+    ) {
+      if (Number.isInteger(streamId) && streamId > 0 && activeWs.isOpen) {
+        activeWs.sendBinary(encodeBinaryFrame(FRAME_RST, streamId, Buffer.from('invalid_request')));
+      }
+      return;
+    }
     const reqHeaders = { ...filterHopByHopHeaders(headers), host: targetAuthority };
 
     const proxyReq = http.request(
@@ -165,6 +183,12 @@ export function startRelayTunnel(
 
   function handleWsOpen(activeWs, msg) {
     const { streamId, path, headers = {} } = msg;
+    if (!Number.isInteger(streamId) || streamId <= 0 || streams.has(streamId) || !isSafeHttpPath(path)) {
+      if (Number.isInteger(streamId) && streamId > 0 && activeWs.isOpen) {
+        activeWs.sendBinary(encodeBinaryFrame(FRAME_RST, streamId, Buffer.from('invalid_ws_open')));
+      }
+      return;
+    }
     const upstream = net.connect(targetPort, targetHost);
     upstream.setTimeout(0);
     upstream.setNoDelay(true);
@@ -174,15 +198,19 @@ export function startRelayTunnel(
 
     const lines = [`GET ${path} HTTP/1.1`];
     let hasHost = false;
-    for (const [rawKey, val] of Object.entries(headers)) {
-      if (val === undefined) continue;
+    for (const [rawKey, val] of Object.entries(headers || {})) {
+      if (val === undefined || !isValidHeaderName(rawKey)) continue;
       if (rawKey.toLowerCase() === 'host') {
         lines.push(`Host: ${targetAuthority}`);
         hasHost = true;
       } else if (Array.isArray(val)) {
-        for (const item of val) lines.push(`${rawKey}: ${item}`);
+        for (const item of val) {
+          const str = String(item);
+          if (isSafeHeaderValue(str)) lines.push(`${rawKey}: ${str}`);
+        }
       } else {
-        lines.push(`${rawKey}: ${val}`);
+        const str = String(val);
+        if (isSafeHeaderValue(str)) lines.push(`${rawKey}: ${str}`);
       }
     }
     if (!hasHost) lines.push(`Host: ${targetAuthority}`);
@@ -193,6 +221,13 @@ export function startRelayTunnel(
     upstream.on('data', (chunk) => {
       if (stream.closed || !activeWs.isOpen) return;
       if (!stream.headersSent) {
+        if (headerBuf.length + chunk.length > MAX_UPSTREAM_WS_HEADER_BYTES) {
+          stream.closed = true;
+          streams.delete(streamId);
+          upstream.destroy();
+          activeWs.sendBinary(encodeBinaryFrame(FRAME_RST, streamId, Buffer.from('header_too_large')));
+          return;
+        }
         headerBuf = Buffer.concat([headerBuf, chunk]);
         const parsed = parseRawHttpResponse(headerBuf);
         if (!parsed) return;

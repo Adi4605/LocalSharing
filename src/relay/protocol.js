@@ -23,6 +23,25 @@ export const DEFAULT_TUNNEL_PATH = '/_tunnel';
 const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const RESERVED_SLUGS = new Set(['relay', 'app', 'www', 'api', 'admin']);
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9a-zA-Z]+$/;
+const HEADER_VALUE_CRLF_RE = /[\r\n\0]/;
+const HTTP_METHOD_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+export function isValidHeaderName(name) {
+  return typeof name === 'string' && HEADER_NAME_RE.test(name);
+}
+
+export function isSafeHeaderValue(value) {
+  return typeof value === 'string' && !HEADER_VALUE_CRLF_RE.test(value);
+}
+
+export function isSafeHttpPath(reqPath) {
+  return typeof reqPath === 'string' && reqPath.startsWith('/') && !HEADER_VALUE_CRLF_RE.test(reqPath);
+}
+
+export function isValidHttpMethod(method) {
+  return typeof method === 'string' && HTTP_METHOD_RE.test(method);
+}
 
 export function generateSlug(byteLength = 10) {
   const bytes = crypto.randomBytes(byteLength);
