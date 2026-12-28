@@ -5,6 +5,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { startShare } from '../src/cli.js';
 import { createProxyServer } from '../src/proxy.js';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -287,39 +288,36 @@ describe('share reverse proxy', () => {
     }
   });
 
-  it('runs CLI with valid port and rejects invalid port', async () => {
+  it('runs CLI validation and startShare proxy end-to-end', async () => {
     const badExit = await new Promise((resolve) => {
       const child = spawn(process.execPath, [CLI_PATH, 'abc']);
       child.on('exit', resolve);
     });
     assert.equal(badExit, 1);
 
-    const child = spawn(process.execPath, [CLI_PATH, String(upstreamPort)]);
+    let tunnelClosed = false;
+    const session = await startShare(upstreamPort, {
+      startTunnel: async (localUrl) => {
+        assert.match(localUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+        return {
+          url: 'https://demo-test.trycloudflare.com',
+          close: async () => {
+            tunnelClosed = true;
+          },
+        };
+      },
+    });
+
     try {
-      const line = await new Promise((resolve, reject) => {
-        let stdout = '';
-        child.stdout.on('data', (chunk) => {
-          stdout += chunk.toString('utf8');
-          if (stdout.includes('\n')) resolve(stdout.trim());
-        });
-        child.on('error', reject);
-        child.on('exit', (code) => {
-          if (!stdout.includes('\n')) reject(new Error(`CLI exited early with ${code}`));
-        });
-      });
-
-      const match = line.match(/^(http:\/\/127\.0\.0\.1:\d+)/);
-      assert.ok(match, `Unexpected CLI output: ${line}`);
-
-      const res = await fetch(`${match[1]}/cli-check`);
+      assert.equal(session.tunnelUrl, 'https://demo-test.trycloudflare.com');
+      const res = await fetch(`${session.proxyUrl}/cli-check`);
       assert.equal(res.status, 200);
       const body = await res.json();
       assert.equal(body.url, '/cli-check');
       assert.equal(body.host, `127.0.0.1:${upstreamPort}`);
     } finally {
-      const exited = new Promise((resolve) => child.once('exit', resolve));
-      child.kill();
-      await exited;
+      await session.close();
     }
+    assert.equal(tunnelClosed, true);
   });
 });
