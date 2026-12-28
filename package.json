@@ -1,0 +1,15 @@
+{
+  "name": "local-sharing",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "share": "./src/cli.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
