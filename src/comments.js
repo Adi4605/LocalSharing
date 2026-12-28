@@ -422,6 +422,7 @@ function sendJson(res, statusCode, body) {
   res.writeHead(statusCode, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
   });
   res.end(JSON.stringify(body));
 }
@@ -448,12 +449,13 @@ export function createCommentsStore(
   function persist() {
     const snapshot = `${JSON.stringify(comments, null, 2)}\n`;
     const tmpPath = `${resolvedPath}.tmp`;
-    writeChain = writeChain.then(async () => {
+    const next = writeChain.catch(() => {}).then(async () => {
       await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
       await fs.promises.writeFile(tmpPath, snapshot, 'utf8');
       await fs.promises.rename(tmpPath, resolvedPath);
     });
-    return writeChain;
+    writeChain = next;
+    return next;
   }
 
   function list(pageFilter) {
@@ -512,12 +514,19 @@ export function createCommentsStore(
   }
 
   function handleRequest(req, res) {
-    const parsedUrl = new URL(req.url || '/', 'http://localhost');
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      sendJson(res, 400, { error: 'Invalid URL' });
+      return true;
+    }
 
     if (parsedUrl.pathname === COMMENT_SCRIPT_PATH && req.method === 'GET') {
       res.writeHead(200, {
         'content-type': 'application/javascript; charset=utf-8',
         'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
       });
       res.end(CLIENT_SCRIPT);
       return true;

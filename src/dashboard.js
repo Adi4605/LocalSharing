@@ -1,7 +1,8 @@
 import http from 'node:http';
 
 const MAX_BODY_BYTES = 1024;
-const CSP_HEADER = "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'";
+const CSP_HEADER =
+  "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'";
 
 const DASHBOARD_HTML = `<!doctype html>
 <html lang="en">
@@ -226,8 +227,33 @@ function sendJson(res, statusCode, body) {
   res.writeHead(statusCode, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
   });
   res.end(JSON.stringify(body));
+}
+
+function isAllowedHost(req, port) {
+  const host = String(req.headers.host || '').toLowerCase();
+  return (
+    host === `127.0.0.1:${port}` ||
+    host === `localhost:${port}` ||
+    host === `[::1]:${port}`
+  );
+}
+
+function isAllowedOrigin(req, port) {
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    return false;
+  }
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const lower = String(origin).toLowerCase();
+  return (
+    lower === `http://127.0.0.1:${port}` ||
+    lower === `http://localhost:${port}` ||
+    lower === `http://[::1]:${port}`
+  );
 }
 
 function readOptionalJson(req, limitBytes) {
@@ -282,13 +308,32 @@ function decodeId(raw) {
 }
 
 export function createDashboardServer(commentsStore) {
-  return http.createServer(async (req, res) => {
-    const { pathname } = new URL(req.url || '/', 'http://127.0.0.1');
+  const server = http.createServer(async (req, res) => {
+    const port = server.address()?.port;
+    if (port && !isAllowedHost(req, port)) {
+      sendJson(res, 403, { error: 'Forbidden host' });
+      return;
+    }
+
+    if ((req.method === 'POST' || req.method === 'DELETE') && port && !isAllowedOrigin(req, port)) {
+      sendJson(res, 403, { error: 'Forbidden origin' });
+      return;
+    }
+
+    let pathname;
+    try {
+      pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+    } catch {
+      sendJson(res, 400, { error: 'Invalid URL' });
+      return;
+    }
 
     if (req.method === 'GET' && pathname === '/') {
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'content-security-policy': CSP_HEADER,
+        'x-frame-options': 'DENY',
+        'x-content-type-options': 'nosniff',
         'cache-control': 'no-store',
       });
       res.end(DASHBOARD_HTML);
@@ -298,6 +343,7 @@ export function createDashboardServer(commentsStore) {
     if (req.method === 'GET' && pathname === '/dashboard.js') {
       res.writeHead(200, {
         'content-type': 'application/javascript; charset=utf-8',
+        'x-content-type-options': 'nosniff',
         'cache-control': 'no-store',
       });
       res.end(DASHBOARD_JS);
@@ -349,4 +395,5 @@ export function createDashboardServer(commentsStore) {
 
     sendJson(res, 404, { error: 'Not found' });
   });
+  return server;
 }

@@ -57,9 +57,18 @@ function getClientIp(req) {
   if (typeof cfIp === 'string' && cfIp.trim()) return cfIp.trim();
   const forwarded = req.headers['x-forwarded-for'];
   if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
+    const parts = forwarded.split(',').map((p) => p.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
   }
   return req.socket?.remoteAddress || 'unknown';
+}
+
+function safePathname(rawUrl) {
+  try {
+    return new URL(rawUrl || '/', 'http://localhost').pathname;
+  } catch {
+    return null;
+  }
 }
 
 function wantsJson(req) {
@@ -138,22 +147,30 @@ function parseLoginPassword(rawBody, contentType) {
 }
 
 function sendLoginResponse(req, res, statusCode, message) {
+  const commonHeaders = {
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  };
   if (wantsJson(req)) {
-    res.writeHead(statusCode, { 'content-type': 'application/json; charset=utf-8' });
+    res.writeHead(statusCode, { ...commonHeaders, 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ error: message || 'Authentication required' }));
     return;
   }
-  res.writeHead(statusCode, { 'content-type': 'text/html; charset=utf-8' });
+  res.writeHead(statusCode, { ...commonHeaders, 'content-type': 'text/html; charset=utf-8' });
   res.end(loginPageHtml(message));
 }
 
 function sendExpired(req, res) {
+  const commonHeaders = {
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  };
   if (wantsJson(req)) {
-    res.writeHead(410, { 'content-type': 'application/json; charset=utf-8' });
+    res.writeHead(410, { ...commonHeaders, 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ error: 'Share link has expired' }));
     return;
   }
-  res.writeHead(410, { 'content-type': 'text/plain; charset=utf-8' });
+  res.writeHead(410, { ...commonHeaders, 'content-type': 'text/plain; charset=utf-8' });
   res.end('Share link has expired');
 }
 
@@ -161,6 +178,7 @@ export function createAuth({
   password,
   expires = '2h',
   maxAttempts = 5,
+  maxGlobalAttempts = Math.max(maxAttempts * 5, 25),
   windowMs = 60_000,
   now = () => Date.now(),
 } = {}) {
@@ -174,6 +192,7 @@ export function createAuth({
   const expiresAt = now() + durationMs;
   const sessions = new Set();
   const failedAttempts = new Map();
+  let globalFailures = { count: 0, resetAt: 0 };
 
   function isExpired() {
     return now() >= expiresAt;
@@ -192,9 +211,19 @@ export function createAuth({
   }
 
   function getRateLimitStatus(ip) {
+    const current = now();
+    if (globalFailures.count >= maxGlobalAttempts) {
+      if (current < globalFailures.resetAt) {
+        return {
+          limited: true,
+          retryAfter: Math.max(1, Math.ceil((globalFailures.resetAt - current) / 1000)),
+        };
+      }
+      globalFailures = { count: 0, resetAt: 0 };
+    }
+
     const entry = failedAttempts.get(ip);
     if (!entry) return { limited: false, retryAfter: 0 };
-    const current = now();
     if (current >= entry.resetAt) {
       failedAttempts.delete(ip);
       return { limited: false, retryAfter: 0 };
@@ -210,9 +239,19 @@ export function createAuth({
 
   function recordFailure(ip) {
     const current = now();
-    if (failedAttempts.size > 1000) {
+    if (current >= globalFailures.resetAt) {
+      globalFailures = { count: 1, resetAt: current + windowMs };
+    } else {
+      globalFailures.count += 1;
+    }
+
+    if (failedAttempts.size >= 1000) {
       for (const [key, value] of failedAttempts) {
         if (current >= value.resetAt) failedAttempts.delete(key);
+      }
+      if (failedAttempts.size >= 1000 && !failedAttempts.has(ip)) {
+        const oldestKey = failedAttempts.keys().next().value;
+        failedAttempts.delete(oldestKey);
       }
     }
     const existing = failedAttempts.get(ip);
@@ -229,7 +268,12 @@ export function createAuth({
       return 'handled';
     }
 
-    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    const pathname = safePathname(req.url);
+    if (pathname === null) {
+      res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff' });
+      res.end('Bad Request');
+      return 'handled';
+    }
     if (req.method === 'POST' && pathname === LOGIN_PATH) {
       return 'login';
     }
@@ -297,6 +341,8 @@ export function createAuth({
       cookieParts.push('Secure');
     }
     res.setHeader('Set-Cookie', cookieParts.join('; '));
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
 
     if (wantsJson(req)) {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });

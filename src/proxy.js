@@ -3,8 +3,25 @@ import net from 'node:net';
 import { SESSION_COOKIE, stripCookie } from './auth.js';
 import { injectCommentScript, shouldInjectHtml } from './comments.js';
 
+const MAX_HTML_BYTES = 5 * 1024 * 1024;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 export function createProxyServer(targetPort, { targetHost = '127.0.0.1', auth, comments } = {}) {
   const targetAuthority = `${targetHost}:${targetPort}`;
+  const upgradeSockets = new Set();
+  let expiryTimer = null;
+
+  function scheduleExpiryCleanup() {
+    if (!auth) return;
+    const remaining = auth.expiresAt - Date.now();
+    if (remaining <= 0) {
+      for (const sock of upgradeSockets) sock.destroy();
+      upgradeSockets.clear();
+      return;
+    }
+    expiryTimer = setTimeout(scheduleExpiryCleanup, Math.min(remaining, MAX_TIMEOUT_MS));
+    expiryTimer.unref?.();
+  }
 
   const server = http.createServer((req, res) => {
     if (auth) {
@@ -46,8 +63,26 @@ export function createProxyServer(targetPort, { targetHost = '127.0.0.1', auth, 
       (proxyRes) => {
         if (comments && req.method !== 'HEAD' && shouldInjectHtml(proxyRes)) {
           const chunks = [];
-          proxyRes.on('data', (chunk) => chunks.push(chunk));
+          let totalBytes = 0;
+          let overflowed = false;
+
+          proxyRes.on('error', () => res.destroy());
+          proxyRes.on('data', (chunk) => {
+            if (overflowed) return;
+            totalBytes += chunk.length;
+            if (totalBytes > MAX_HTML_BYTES) {
+              overflowed = true;
+              res.writeHead(proxyRes.statusCode ?? 502, proxyRes.statusMessage, proxyRes.headers);
+              for (const prev of chunks) res.write(prev);
+              chunks.length = 0;
+              res.write(chunk);
+              proxyRes.pipe(res);
+              return;
+            }
+            chunks.push(chunk);
+          });
           proxyRes.on('end', () => {
+            if (overflowed) return;
             const injected = injectCommentScript(Buffer.concat(chunks));
             const resHeaders = { ...proxyRes.headers };
             delete resHeaders['content-length'];
@@ -125,6 +160,12 @@ export function createProxyServer(targetPort, { targetHost = '127.0.0.1', auth, 
     upstream.pipe(socket);
     socket.pipe(upstream);
 
+    upgradeSockets.add(socket);
+    socket.once('close', () => {
+      upgradeSockets.delete(socket);
+      upstream.destroy();
+    });
+
     upstream.on('error', () => {
       if (!socket.destroyed && socket.writable) {
         socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n', () => {
@@ -140,6 +181,13 @@ export function createProxyServer(targetPort, { targetHost = '127.0.0.1', auth, 
       upstream.destroy();
       socket.destroy();
     });
+  });
+
+  server.once('listening', scheduleExpiryCleanup);
+  server.once('close', () => {
+    if (expiryTimer) clearTimeout(expiryTimer);
+    for (const sock of upgradeSockets) sock.destroy();
+    upgradeSockets.clear();
   });
 
   return server;
