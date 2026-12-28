@@ -478,10 +478,37 @@ export function createCommentsStore(
       selector: validated.value.selector,
       text: validated.value.text,
       time: now(),
+      resolved: false,
     };
     comments.push(record);
     await persist();
     return { status: 201, body: record };
+  }
+
+  async function setResolved(id, resolved = true) {
+    if (typeof id !== 'string' || !id) {
+      return { status: 400, body: { error: 'Invalid comment id' } };
+    }
+    const target = comments.find((c) => c.id === id);
+    if (!target) {
+      return { status: 404, body: { error: 'Comment not found' } };
+    }
+    target.resolved = Boolean(resolved);
+    await persist();
+    return { status: 200, body: target };
+  }
+
+  async function remove(id) {
+    if (typeof id !== 'string' || !id) {
+      return { status: 400, body: { error: 'Invalid comment id' } };
+    }
+    const idx = comments.findIndex((c) => c.id === id);
+    if (idx === -1) {
+      return { status: 404, body: { error: 'Comment not found' } };
+    }
+    comments.splice(idx, 1);
+    await persist();
+    return { status: 200, body: { ok: true, id } };
   }
 
   function handleRequest(req, res) {
@@ -553,6 +580,8 @@ export function createCommentsStore(
     filePath: resolvedPath,
     list,
     add,
+    setResolved,
+    remove,
     handleRequest,
   };
 }

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createAuth } from './auth.js';
 import { DEFAULT_COMMENTS_FILE, createCommentsStore } from './comments.js';
+import { createDashboardServer } from './dashboard.js';
 import { createProxyServer } from './proxy.js';
 import { startTunnel as defaultStartTunnel } from './tunnel.js';
 
@@ -54,6 +55,16 @@ function closeServer(server) {
   });
 }
 
+function listenLocal(server) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve(server.address().port);
+    });
+  });
+}
+
 export async function startShare(
   targetPort,
   {
@@ -70,17 +81,19 @@ export async function startShare(
   const auth = createAuth({ password, expires, ...authOptions });
   const comments = createCommentsStore(commentsFile, commentsOptions);
   const server = createProxyServer(targetPort, { auth, comments });
+  const dashboard = createDashboardServer(comments);
 
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      server.removeListener('error', reject);
-      resolve();
-    });
-  });
+  const proxyPort = await listenLocal(server);
+  let dashboardPort;
+  try {
+    dashboardPort = await listenLocal(dashboard);
+  } catch (err) {
+    await closeServer(server);
+    throw err;
+  }
 
-  const addr = server.address();
-  const proxyUrl = `http://127.0.0.1:${addr.port}`;
+  const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+  const dashboardUrl = `http://127.0.0.1:${dashboardPort}`;
   let tunnel;
 
   try {
@@ -91,23 +104,29 @@ export async function startShare(
       },
     });
   } catch (err) {
-    await closeServer(server);
+    await Promise.allSettled([closeServer(server), closeServer(dashboard)]);
     throw err;
   }
 
   let closePromise = null;
   function close() {
     if (closePromise) return closePromise;
-    closePromise = Promise.allSettled([tunnel.close(), closeServer(server)]).then(() => {});
+    closePromise = Promise.allSettled([
+      tunnel.close(),
+      closeServer(server),
+      closeServer(dashboard),
+    ]).then(() => {});
     return closePromise;
   }
 
   return {
     proxyUrl,
+    dashboardUrl,
     tunnelUrl: tunnel.url,
     password: auth.password,
     expiresAt: auth.expiresAt,
     server,
+    dashboard,
     close,
   };
 }
@@ -150,6 +169,7 @@ async function main() {
     console.log(session.tunnelUrl);
     console.log(`Password: ${session.password}`);
     console.log(`Expires: ${new Date(session.expiresAt).toISOString()}`);
+    console.log(`Dashboard: ${session.dashboardUrl}`);
   } catch (err) {
     console.error(err.message);
     process.exit(1);
