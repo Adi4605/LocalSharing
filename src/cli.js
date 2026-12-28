@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createAuth } from './auth.js';
 import { createProxyServer } from './proxy.js';
 import { startTunnel as defaultStartTunnel } from './tunnel.js';
 
@@ -9,6 +10,40 @@ export function parsePort(arg) {
   const port = Number(arg);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   return port;
+}
+
+export function parseArgs(argv) {
+  let port = null;
+  let expires = '2h';
+  let password;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--expires') {
+      if (i + 1 >= argv.length) return { error: 'Missing value for --expires' };
+      expires = argv[++i];
+    } else if (arg.startsWith('--expires=')) {
+      expires = arg.slice('--expires='.length);
+    } else if (arg === '--password') {
+      if (i + 1 >= argv.length) return { error: 'Missing value for --password' };
+      password = argv[++i];
+    } else if (arg.startsWith('--password=')) {
+      password = arg.slice('--password='.length);
+    } else if (arg.startsWith('-')) {
+      return { error: `Unknown option: ${arg}` };
+    } else if (port === null) {
+      port = parsePort(arg);
+      if (port === null) return { error: `Invalid port: ${arg}` };
+    } else {
+      return { error: `Unexpected argument: ${arg}` };
+    }
+  }
+
+  if (port === null) {
+    return { error: 'Usage: share <port> [--expires <duration>] [--password <password>]' };
+  }
+
+  return { port, expires, password };
 }
 
 function closeServer(server) {
@@ -20,9 +55,17 @@ function closeServer(server) {
 
 export async function startShare(
   targetPort,
-  { startTunnel = defaultStartTunnel, tunnelOptions = {}, onTunnelExit } = {}
+  {
+    startTunnel = defaultStartTunnel,
+    tunnelOptions = {},
+    password,
+    expires = '2h',
+    authOptions = {},
+    onTunnelExit,
+  } = {}
 ) {
-  const server = createProxyServer(targetPort);
+  const auth = createAuth({ password, expires, ...authOptions });
+  const server = createProxyServer(targetPort, { auth });
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -58,15 +101,17 @@ export async function startShare(
   return {
     proxyUrl,
     tunnelUrl: tunnel.url,
+    password: auth.password,
+    expiresAt: auth.expiresAt,
     server,
     close,
   };
 }
 
 async function main() {
-  const targetPort = parsePort(process.argv[2]);
-  if (targetPort === null) {
-    console.error('Usage: share <port>');
+  const parsed = parseArgs(process.argv.slice(2));
+  if (parsed.error) {
+    console.error(parsed.error);
     process.exit(1);
   }
 
@@ -89,7 +134,9 @@ async function main() {
   }
 
   try {
-    session = await startShare(targetPort, {
+    session = await startShare(parsed.port, {
+      expires: parsed.expires,
+      password: parsed.password,
       onTunnelExit: (code, signal) => {
         if (shuttingDown) return;
         console.error(`Tunnel exited unexpectedly (code ${code}, signal ${signal})`);
@@ -97,6 +144,8 @@ async function main() {
       },
     });
     console.log(session.tunnelUrl);
+    console.log(`Password: ${session.password}`);
+    console.log(`Expires: ${new Date(session.expiresAt).toISOString()}`);
   } catch (err) {
     console.error(err.message);
     process.exit(1);

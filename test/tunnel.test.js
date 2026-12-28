@@ -145,7 +145,15 @@ describe('tunnel adapter', () => {
       assert.equal(capturedLocalUrl, session.proxyUrl);
       assert.equal(session.tunnelUrl, 'https://share-test.trycloudflare.com');
 
-      const res = await fetch(`${session.proxyUrl}/ping`);
+      const login = await fetch(`${session.proxyUrl}/__share/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: session.password }),
+      });
+      assert.equal(login.status, 200);
+      const cookie = login.headers.get('set-cookie').split(';')[0];
+
+      const res = await fetch(`${session.proxyUrl}/ping`, { headers: { Cookie: cookie } });
       assert.equal(res.status, 200);
       const body = await res.json();
       assert.equal(body.url, '/ping');
@@ -153,7 +161,7 @@ describe('tunnel adapter', () => {
 
       await session.close();
       assert.equal(tunnelClosed, true);
-      await assert.rejects(fetch(`${session.proxyUrl}/ping`));
+      await assert.rejects(fetch(`${session.proxyUrl}/ping`, { headers: { Cookie: cookie } }));
     } finally {
       await session.close();
       upstream.closeAllConnections?.();

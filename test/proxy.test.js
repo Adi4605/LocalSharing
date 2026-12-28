@@ -310,7 +310,18 @@ describe('share reverse proxy', () => {
 
     try {
       assert.equal(session.tunnelUrl, 'https://demo-test.trycloudflare.com');
-      const res = await fetch(`${session.proxyUrl}/cli-check`);
+      const unauth = await fetch(`${session.proxyUrl}/cli-check`);
+      assert.equal(unauth.status, 401);
+
+      const login = await fetch(`${session.proxyUrl}/__share/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: session.password }),
+      });
+      assert.equal(login.status, 200);
+      const cookie = login.headers.get('set-cookie').split(';')[0];
+
+      const res = await fetch(`${session.proxyUrl}/cli-check`, { headers: { Cookie: cookie } });
       assert.equal(res.status, 200);
       const body = await res.json();
       assert.equal(body.url, '/cli-check');

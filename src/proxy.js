@@ -1,11 +1,31 @@
 import http from 'node:http';
 import net from 'node:net';
+import { SESSION_COOKIE, stripCookie } from './auth.js';
 
-export function createProxyServer(targetPort, { targetHost = '127.0.0.1' } = {}) {
+export function createProxyServer(targetPort, { targetHost = '127.0.0.1', auth } = {}) {
   const targetAuthority = `${targetHost}:${targetPort}`;
 
   const server = http.createServer((req, res) => {
+    if (auth) {
+      const action = auth.checkRequest(req, res);
+      if (action === 'login') {
+        auth.handleLogin(req, res);
+        return;
+      }
+      if (action !== 'allow') {
+        return;
+      }
+    }
+
     const headers = { ...req.headers, host: targetAuthority };
+    if (auth && headers.cookie) {
+      const filteredCookie = stripCookie(headers.cookie, SESSION_COOKIE);
+      if (filteredCookie) {
+        headers.cookie = filteredCookie;
+      } else {
+        delete headers.cookie;
+      }
+    }
 
     const proxyReq = http.request(
       {
@@ -41,6 +61,10 @@ export function createProxyServer(targetPort, { targetHost = '127.0.0.1' } = {})
   });
 
   server.on('upgrade', (req, socket, head) => {
+    if (auth && !auth.checkUpgrade(req, socket)) {
+      return;
+    }
+
     const upstream = net.connect(targetPort, targetHost);
 
     socket.setTimeout(0);
@@ -53,9 +77,15 @@ export function createProxyServer(targetPort, { targetHost = '127.0.0.1' } = {})
     for (let i = 0; i < req.rawHeaders.length; i += 2) {
       const name = req.rawHeaders[i];
       const value = req.rawHeaders[i + 1];
-      if (name.toLowerCase() === 'host') {
+      const lower = name.toLowerCase();
+      if (lower === 'host') {
         headerLines.push(`${name}: ${targetAuthority}`);
         hasHost = true;
+      } else if (auth && lower === 'cookie') {
+        const filteredCookie = stripCookie(value, SESSION_COOKIE);
+        if (filteredCookie) {
+          headerLines.push(`${name}: ${filteredCookie}`);
+        }
       } else {
         headerLines.push(`${name}: ${value}`);
       }
