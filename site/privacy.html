@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Privacy Policy (Draft) — LocalSharing</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="index.html">LocalSharing</a>
+      <nav>
+        <a href="index.html">Home</a>
+        <a href="terms.html">Terms (Draft)</a>
+      </nav>
+    </header>
+
+    <div class="draft-banner" role="note">
+      DRAFT — FOR LEGAL REVIEW ONLY. Do not publish as final legal terms until reviewed by qualified counsel and placeholders are replaced.
+    </div>
+
+    <h1>Privacy Policy (Draft)</h1>
+    <p class="muted">Last updated: [DATE]</p>
+
+    <h2>1. Data we collect</h2>
+    <ul>
+      <li><strong>Account data:</strong> GitHub user ID, login handle, and email address (when provided by GitHub OAuth).</li>
+      <li><strong>Authentication tokens:</strong> Stored as cryptographic hashes (SHA-256), never plaintext.</li>
+      <li><strong>Share metadata:</strong> Random subdomain slug, expiration time, status (active/expired/revoked), and plan tier.</li>
+      <li><strong>Comments:</strong> Relative page path, element CSS selector, comment text, timestamp, and resolved state.</li>
+      <li><strong>Operational &amp; abuse logs:</strong> Client IP address, action type, HTTP status code, byte counts, and abuse reports. Request and response bodies, passwords, cookies, and Authorization headers are <strong>not</strong> stored in audit logs.</li>
+    </ul>
+
+    <h2>2. Proxied traffic</h2>
+    <p>HTTP and WebSocket traffic streamed through the relay passes between the viewer and your local CLI proxy in memory and is not logged or archived as request/response bodies.</p>
+
+    <h2>3. Payments</h2>
+    <p>Payments are processed via Stripe (currently configured in test mode). We store Stripe customer and subscription IDs and plan status, not card numbers.</p>
+
+    <h2>4. Retention and deletion</h2>
+    <p>Hosts can delete comments, revoke shares, and revoke API tokens from the dashboard or API. Database backups are retained for a configured window (default 14 days) before pruning. Contact: [CONTACT_EMAIL].</p>
+
+    <h2>5. Third-party services</h2>
+    <p>Depending on deployment configuration, the hosted service may interact with GitHub (OAuth), Stripe (billing), and the configured hosting/DNS provider.</p>
+
+    <footer>
+      <div>LocalSharing — Draft for review</div>
+      <div>
+        <a href="index.html">Home</a>
+        <a href="terms.html">Terms (Draft)</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

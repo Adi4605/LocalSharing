@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>LocalSharing — Share localhost apps for click-and-comment feedback</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="index.html">LocalSharing</a>
+      <nav>
+        <a href="#features">Features</a>
+        <a href="#plans">Plans</a>
+        <a href="privacy.html">Privacy (Draft)</a>
+        <a href="terms.html">Terms (Draft)</a>
+      </nav>
+    </header>
+
+    <main>
+      <h1>Share your localhost app by link. Clients click and comment.</h1>
+      <p class="lead">
+        A minimal Node 20+ CLI with zero runtime dependencies. Expose a local port through a password-protected, expiring link on an isolated subdomain so reviewers can leave element-anchored feedback.
+      </p>
+
+      <pre><code>share login --relay https://relay.share.example.com
+share 3000 --expires 2h</code></pre>
+
+      <h2 id="features">Features</h2>
+      <div class="grid">
+        <article class="card">
+          <h3>Zero-download CLI</h3>
+          <p class="muted">No bundled binaries, no postinstall scripts, no runtime dependencies to download.</p>
+        </article>
+        <article class="card">
+          <h3>Password &amp; expiry by default</h3>
+          <p class="muted">Every share uses a random password and expires after 2 hours (HTTP and WebSockets).</p>
+        </article>
+        <article class="card">
+          <h3>Click-to-comment widget</h3>
+          <p class="muted">Injected into HTML inside a Shadow DOM and rendered strictly as plain text.</p>
+        </article>
+        <article class="card">
+          <h3>Isolated subdomains</h3>
+          <p class="muted">Each share gets its own random subdomain, separate from the host dashboard.</p>
+        </article>
+        <article class="card">
+          <h3>GitHub OAuth &amp; revocable tokens</h3>
+          <p class="muted">Tokens are stored hashed and revoking one immediately disconnects live tunnels.</p>
+        </article>
+        <article class="card">
+          <h3>Abuse controls</h3>
+          <p class="muted">Rate limits, bandwidth quotas, viewer reporting, admin suspend, and body-free audit logs.</p>
+        </article>
+      </div>
+
+      <h2 id="plans">Plans</h2>
+      <div class="grid">
+        <article class="card">
+          <h3>Free</h3>
+          <ul>
+            <li>Up to 2 active shares</li>
+            <li>Max 2-hour share expiration</li>
+            <li>50 comments per share</li>
+            <li>25 MB bandwidth per share</li>
+          </ul>
+        </article>
+        <article class="card">
+          <h3>Paid</h3>
+          <ul>
+            <li>Up to 25 active shares</li>
+            <li>Max 7-day share expiration</li>
+            <li>1,000 comments per share</li>
+            <li>1 GB bandwidth per share</li>
+          </ul>
+        </article>
+      </div>
+    </main>
+
+    <footer>
+      <div>LocalSharing</div>
+      <div>
+        <a href="privacy.html">Privacy Policy (Draft)</a>
+        <a href="terms.html">Terms of Service (Draft)</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>
