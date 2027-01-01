@@ -1,0 +1,3 @@
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS kind text;
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS author text;
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS viewport text;

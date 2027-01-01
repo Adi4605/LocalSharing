@@ -139,7 +139,8 @@ export async function startShare(
   const auth = createAuth({ password, expires, ...authOptions });
   const comments = createCommentsStore(commentsFile, commentsOptions);
   const server = createProxyServer(targetPort, { auth, comments });
-  const dashboard = createDashboardServer(comments);
+  let shareBaseUrl = null;
+  const dashboard = createDashboardServer(comments, { getShareUrl: () => shareBaseUrl });
 
   const proxyPort = await listenLocal(server);
   let dashboardPort;
@@ -152,6 +153,7 @@ export async function startShare(
 
   const proxyUrl = `http://127.0.0.1:${proxyPort}`;
   const dashboardUrl = `http://127.0.0.1:${dashboardPort}`;
+  shareBaseUrl = proxyUrl;
   let tunnel;
 
   let resolvedToken = relayToken;
@@ -178,6 +180,7 @@ export async function startShare(
         if (onTunnelExit) onTunnelExit(code, signal);
       },
     });
+    if (tunnel?.url) shareBaseUrl = tunnel.url;
   } catch (err) {
     await Promise.allSettled([closeServer(server), closeServer(dashboard)]);
     throw err;

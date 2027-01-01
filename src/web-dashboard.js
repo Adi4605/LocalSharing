@@ -53,6 +53,11 @@ h2 { font-size: 1.05rem; margin: 20px 0 10px; }
 .badge.live { background: #dcfce7; color: #15803d; }
 .badge.open { background: #dbeafe; color: #1d4ed8; }
 .badge.revoked { background: #fee2e2; color: #b91c1c; }
+.badge.num { background: #334155; color: #ffffff; }
+.badge.kind-bug { background: #dc2626; color: #ffffff; }
+.badge.kind-text { background: #d97706; color: #ffffff; }
+.badge.kind-design { background: #7c3aed; color: #ffffff; }
+.badge.kind-question { background: #2563eb; color: #ffffff; }
 .code { font-family: ui-monospace, monospace; font-size: 12px; background: #f3f4f6; padding: 2px 6px; border-radius: 4px; word-break: break-all; }
 .meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: #4b5563; margin-bottom: 8px; }
 .text { margin: 0 0 10px; white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
@@ -321,17 +326,36 @@ const DASHBOARD_JS = `(() => {
     if (visibleComments.length === 0) {
       root.appendChild(h('div', 'empty', 'No comments matching filter.'));
     } else {
+      const TYPE_LABELS = { bug: 'Bug', text: 'Text', design: 'Design', question: 'Question' };
+      const pageCounts = new Map();
+      const numById = new Map();
+      for (const item of state.comments) {
+        const key = item.shareId + '::' + item.page;
+        const next = (pageCounts.get(key) || 0) + 1;
+        pageCounts.set(key, next);
+        numById.set(item.id, next);
+      }
+
       const stack = h('div', 'stack');
       const shareById = new Map(state.shares.map((s) => [s.id, s]));
       for (const c of visibleComments) {
         const card = h('article', c.resolved ? 'card muted' : 'card');
         const meta = h('div', 'meta');
+        meta.appendChild(h('span', 'badge num', '#' + (numById.get(c.id) || 1)));
         meta.appendChild(h('span', c.resolved ? 'badge live' : 'badge open', c.resolved ? 'Resolved' : 'Open'));
+        if (c.kind && TYPE_LABELS[c.kind]) {
+          meta.appendChild(h('span', 'badge kind-' + c.kind, TYPE_LABELS[c.kind]));
+        }
+        if (c.author) {
+          meta.appendChild(h('span', '', c.author));
+        }
         meta.appendChild(h('span', 'code', shareToProject.get(c.shareId) || c.shareId));
         meta.appendChild(h('span', 'code', c.page));
-        const elemEl = h('span', 'code', c.label || c.selector);
-        elemEl.title = c.selector || '';
+        const elemEl = h('span', 'code', c.label || 'Page element');
         meta.appendChild(elemEl);
+        if (c.viewport) {
+          meta.appendChild(h('span', '', c.viewport));
+        }
         const timeEl = h('span', '', formatLocalTime(c.time));
         timeEl.title = c.time || '';
         meta.appendChild(timeEl);

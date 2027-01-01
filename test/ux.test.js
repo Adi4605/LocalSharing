@@ -110,7 +110,7 @@ describe('step 19 UX fixes', () => {
       assert.doesNotThrow(() => new Function(widgetJs));
       assert.match(widgetJs, /toLocaleString/);
       assert.match(widgetJs, /extractLabel/);
-      assert.match(widgetJs, /item\.label \|\| item\.selector/);
+      assert.match(widgetJs, /item\.label \|\| 'Page element'/);
       assert.match(widgetJs, /__ls_highlight=/);
       assert.doesNotMatch(widgetJs, /innerHTML|outerHTML|document\.write/);
 
@@ -118,7 +118,7 @@ describe('step 19 UX fixes', () => {
       const localJs = await (await fetch(`http://127.0.0.1:${localPort}/dashboard.js`)).text();
       assert.doesNotThrow(() => new Function(localJs));
       assert.match(localJs, /toLocaleString/);
-      assert.match(localJs, /item\.label \|\| item\.selector/);
+      assert.match(localJs, /item\.label \|\| 'Page element'/);
       assert.doesNotMatch(localJs, /innerHTML|outerHTML|document\.write/);
 
       // Hosted web dashboard JS
@@ -143,7 +143,7 @@ describe('step 19 UX fixes', () => {
       });
       assert.doesNotThrow(() => new Function(webJs));
       assert.match(webJs, /toLocaleString/);
-      assert.match(webJs, /c\.label \|\| c\.selector/);
+      assert.match(webJs, /c\.label \|\| 'Page element'/);
       assert.match(webJs, /Open & highlight/);
       assert.match(webJs, /__ls_highlight=/);
       assert.doesNotMatch(webJs, /innerHTML|outerHTML|document\.write/);

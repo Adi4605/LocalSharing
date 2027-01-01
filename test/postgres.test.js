@@ -126,13 +126,16 @@ function createFakePgDb() {
       }
 
       if (text.startsWith('INSERT INTO comments')) {
-        const [id, shareId, page, selector, label, body] = params;
+        const [id, shareId, page, selector, label, kind, author, viewport, body] = params;
         const row = {
           id,
           share_id: shareId,
           page,
           selector,
           label,
+          kind,
+          author,
+          viewport,
           body,
           resolved: false,
           created_at: new Date(),
@@ -237,7 +240,11 @@ describe('Postgres migrations and tenant-isolated comments', () => {
 
     const db = createFakePgDb();
     const first = await runMigrations(db);
-    assert.deepEqual(first.applied, ['001_initial.sql', '002_projects_and_labels.sql']);
+    assert.deepEqual(first.applied, [
+      '001_initial.sql',
+      '002_projects_and_labels.sql',
+      '003_comment_details.sql',
+    ]);
 
     const second = await runMigrations(db);
     assert.deepEqual(second.applied, []);

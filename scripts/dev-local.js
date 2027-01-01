@@ -158,6 +158,9 @@ function createPgWidgetAdapter(pgStore, getShareId) {
               page: payload?.page,
               selector: payload?.selector,
               label: payload?.label,
+              kind: payload?.kind,
+              author: payload?.author,
+              viewport: payload?.viewport,
               text: payload?.text,
             });
             res.writeHead(result.status, {

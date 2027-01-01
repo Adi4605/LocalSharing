@@ -24,9 +24,15 @@ const DASHBOARD_HTML = `<!doctype html>
     .meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; font-size: 12px; color: #4b5563; }
     .badge { padding: 2px 8px; border-radius: 999px; font-weight: 600; background: #dbeafe; color: #1d4ed8; }
     .badge.done { background: #dcfce7; color: #15803d; }
+    .badge.num { background: #334155; color: #ffffff; }
+    .badge.kind-bug { background: #dc2626; color: #ffffff; }
+    .badge.kind-text { background: #d97706; color: #ffffff; }
+    .badge.kind-design { background: #7c3aed; color: #ffffff; }
+    .badge.kind-question { background: #2563eb; color: #ffffff; }
     .code { font-family: ui-monospace, monospace; background: #f3f4f6; padding: 2px 6px; border-radius: 4px; word-break: break-all; }
     .text { margin: 0 0 10px; white-space: pre-wrap; word-break: break-word; line-height: 1.4; }
-    .actions { display: flex; gap: 8px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    a.btn { border: 1px solid #d1d5db; background: #ffffff; color: #111827; border-radius: 6px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; text-decoration: none; }
     .empty { color: #6b7280; background: #ffffff; border: 1px dashed #d1d5db; border-radius: 10px; padding: 24px; text-align: center; }
     .error { color: #b91c1c; margin: 0 0 12px; font-size: 13px; }
   </style>
@@ -52,6 +58,22 @@ const DASHBOARD_JS = `(() => {
 
   let comments = [];
   let filter = 'all';
+  let shareBaseUrl = '';
+
+  const TYPE_LABELS = { bug: 'Bug', text: 'Text', design: 'Design', question: 'Question' };
+
+  function buildJumpUrl(item) {
+    if (!shareBaseUrl || typeof item.page !== 'string') return null;
+    if (!item.page.startsWith('/') || item.page.startsWith('//')) return null;
+    try {
+      const target = new URL(item.page, shareBaseUrl);
+      if (target.origin !== new URL(shareBaseUrl).origin) return null;
+      target.hash = '__ls_highlight=' + encodeURIComponent(item.id);
+      return target.toString();
+    } catch {
+      return null;
+    }
+  }
 
   function formatLocalTime(value) {
     if (!value) return '';
@@ -121,6 +143,14 @@ const DASHBOARD_JS = `(() => {
       return;
     }
 
+    const pageCounts = new Map();
+    const numById = new Map();
+    for (const c of comments) {
+      const next = (pageCounts.get(c.page) || 0) + 1;
+      pageCounts.set(c.page, next);
+      numById.set(c.id, next);
+    }
+
     for (const item of visible) {
       const card = document.createElement('article');
       card.className = item.resolved ? 'card resolved' : 'card';
@@ -128,26 +158,49 @@ const DASHBOARD_JS = `(() => {
       const meta = document.createElement('div');
       meta.className = 'meta';
 
+      const numBadge = document.createElement('span');
+      numBadge.className = 'badge num';
+      numBadge.textContent = '#' + (numById.get(item.id) || 1);
+      meta.appendChild(numBadge);
+
       const badge = document.createElement('span');
       badge.className = item.resolved ? 'badge done' : 'badge';
       badge.textContent = item.resolved ? 'Resolved' : 'Open';
+      meta.appendChild(badge);
+
+      if (item.kind && TYPE_LABELS[item.kind]) {
+        const typeBadge = document.createElement('span');
+        typeBadge.className = 'badge kind-' + item.kind;
+        typeBadge.textContent = TYPE_LABELS[item.kind];
+        meta.appendChild(typeBadge);
+      }
+
+      if (item.author) {
+        const authorEl = document.createElement('span');
+        authorEl.textContent = item.author;
+        meta.appendChild(authorEl);
+      }
 
       const page = document.createElement('span');
       page.className = 'code';
       page.textContent = item.page;
 
-      const selector = document.createElement('span');
-      selector.className = 'code';
-      selector.textContent = item.label || item.selector;
-      selector.title = item.selector || '';
+      const labelEl = document.createElement('span');
+      labelEl.className = 'code';
+      labelEl.textContent = item.label || 'Page element';
+
+      if (item.viewport) {
+        const vp = document.createElement('span');
+        vp.textContent = item.viewport;
+        meta.appendChild(vp);
+      }
 
       const time = document.createElement('span');
       time.textContent = formatLocalTime(item.time);
       time.title = item.time || '';
 
-      meta.appendChild(badge);
       meta.appendChild(page);
-      meta.appendChild(selector);
+      meta.appendChild(labelEl);
       meta.appendChild(time);
 
       const text = document.createElement('p');
@@ -156,6 +209,17 @@ const DASHBOARD_JS = `(() => {
 
       const actions = document.createElement('div');
       actions.className = 'actions';
+
+      const jumpUrl = buildJumpUrl(item);
+      if (jumpUrl) {
+        const openLink = document.createElement('a');
+        openLink.className = 'btn';
+        openLink.href = jumpUrl;
+        openLink.target = '_blank';
+        openLink.rel = 'noopener noreferrer';
+        openLink.textContent = 'Open & highlight';
+        actions.appendChild(openLink);
+      }
 
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
@@ -224,6 +288,8 @@ const DASHBOARD_JS = `(() => {
         showError('Failed to load comments.');
         return;
       }
+      const headerUrl = res.headers.get('x-share-url');
+      if (headerUrl) shareBaseUrl = headerUrl;
       const data = await res.json();
       comments = Array.isArray(data) ? data : [];
       showError('');
@@ -321,7 +387,7 @@ function decodeId(raw) {
   }
 }
 
-export function createDashboardServer(commentsStore) {
+export function createDashboardServer(commentsStore, { getShareUrl } = {}) {
   const server = http.createServer(async (req, res) => {
     const port = server.address()?.port;
     if (port && !isAllowedHost(req, port)) {
@@ -365,6 +431,10 @@ export function createDashboardServer(commentsStore) {
     }
 
     if (req.method === 'GET' && pathname === '/api/comments') {
+      const shareUrl = typeof getShareUrl === 'function' ? getShareUrl() : '';
+      if (shareUrl) {
+        res.setHeader('X-Share-Url', shareUrl);
+      }
       sendJson(res, 200, commentsStore.list());
       return;
     }
